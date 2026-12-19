@@ -1,13 +1,11 @@
 //! 场景装配：地表材质、地物批次的材质复用与挂接、草簇种植。
 //! 贴图、原始遮罩与每批的外观分类由游戏侧给出，引擎不读取任何游戏的资源目录。
-use crate::{
-    gate_anim::{Gate, MovingGate},
-    grass::{self, Grass, Shape},
-    river::River,
-    scenery,
-    surface::Surface,
-    terrain as ground_mesh,
-};
+use crate::gate_anim::{Gate, MovingGate};
+use crate::grass::{self, Grass, Shape};
+use crate::river::River;
+use crate::scenery;
+use crate::surface::Surface;
+use crate::terrain as ground_mesh;
 use bevy::{
     camera::{primitives::{Aabb, MeshAabb}, visibility::VisibilityRange},
     light::NotShadowCaster,

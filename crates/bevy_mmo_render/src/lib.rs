@@ -1,0 +1,20 @@
+//! Post processing, volumetric fog, SSAO, water reflection, world weather and offscreen capture.
+//!
+//! 本 crate 是将魂三国客户端引擎的可公开部分，独立于游戏玩法与美术资源。
+
+pub mod post;
+pub mod post_fog;
+pub mod post_ssao;
+pub mod water;
+pub mod environment;
+pub mod world_environment;
+pub mod mac_render_qos;
+pub mod benchmark;
+pub mod capture;
+pub mod view;
+pub mod shaders;
+pub mod batch;
+
+// 网页端是否使用 WebGL2 后端。WebGL2 走 GLSL 后端：对深度纹理的 textureLoad 无法翻译，
+// 计算着色器与动态存储缓冲不可用，依赖这些能力的管线在 WebGL2 构建下关闭。
+pub const WEBGL2: bool = cfg!(feature = "webgl-web");

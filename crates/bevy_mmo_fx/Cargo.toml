@@ -1,0 +1,17 @@
+[package]
+name = "bevy_mmo_fx"
+version = "0.1.0"
+edition = "2024"
+description = "Prefab instantiation, glass and glow materials, particle systems and emitters."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zhuchuanjing/bevy-mmo-kit"
+documentation = "https://docs.rs/bevy_mmo_fx"
+readme = "README.md"
+keywords = ["bevy", "game", "mmorpg", "terrain", "animation"]
+categories = ["game-development", "rendering::data-formats"]
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_shader", "bevy_mesh", "picking", "ktx2", "png", "zstd_rust"] }
+bevy_mmo_core = { version = "0.1.0", path = "../bevy_mmo_core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

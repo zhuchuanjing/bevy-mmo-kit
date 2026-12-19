@@ -21,7 +21,7 @@ side.
 | `bevy_mmo_audio` | UnityWeb audio extraction, playback layers, scene music state machine |
 | `bevy_mmo_render` | Post processing, volumetric fog, water reflections, sky and weather |
 | `bevy_mmo_camera` | Orbit camera, follow logic, occlusion probes |
-| `bevy_mmo_nav` | Walkable grid, height and blocking queries, pathfinding bridge |
+| `bevy_mmo_nav` | Ground height and blocking queries, detour cache, pathfinding bridge |
 | `bevy_mmo_net` | Binary frame transport, async requests, web entry bridge, native bootstrap |
 
 ## Bevy versions

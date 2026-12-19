@@ -1,0 +1,15 @@
+[package]
+name = "bevy_mmo_audio"
+version = "0.1.0"
+edition = "2024"
+description = "UnityWeb audio extraction, playback layers and scene music state machine."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zhuchuanjing/bevy-mmo-kit"
+documentation = "https://docs.rs/bevy_mmo_audio"
+readme = "README.md"
+keywords = ["bevy", "game", "mmorpg", "terrain", "animation"]
+categories = ["game-development", "rendering::data-formats"]
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "audio", "mp3", "wav"] }
+serde = { version = "1", features = ["derive"] }

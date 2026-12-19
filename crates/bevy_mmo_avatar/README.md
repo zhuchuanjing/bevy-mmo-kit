@@ -17,25 +17,23 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_avatar = "0.1"
+bevy_mmo_avatar = "0.2.0"
 ```
 
 ## Shader paths
 
-The materials reference their WESL by resource path. `bevy_mmo_terrain` bundles its
-own shaders and registers them as embedded assets, so the defaults work out of the
-box:
+The materials reference their WESL by resource path. This crate bundles its own
+shaders and registers them as embedded assets, so the defaults work out of the box:
 
 ```rust
-app.add_plugins(bevy_mmo_terrain::shaders::TerrainShaderPlugin);
+app.add_plugins(bevy_mmo_avatar::shaders::ShaderPlugin);
 ```
 
 Projects that ship their own shaders point the engine at them before the first
 material is created:
 
 ```rust
-bevy_mmo_terrain::shaders::configure(bevy_mmo_terrain::shaders::ShaderPaths {
-    surface: "my_assets/surface.wesl",
+bevy_mmo_avatar::shaders::configure(bevy_mmo_avatar::shaders::ShaderPaths {
     ..Default::default()
 });
 ```

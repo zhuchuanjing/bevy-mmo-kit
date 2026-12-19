@@ -1,0 +1,415 @@
+//! 后处理与画质：泛光、色阶、自动曝光、抗锯齿、运动模糊、景深、环境遮蔽、体积雾、阴影、裁剪距离与帧率上限。
+//!
+//! 画质由游戏侧的界面开关映射成 `Quality`，本模块只按这份状态装卸组件，不认识任何游戏的设置项名称。
+use bevy_mmo_terrain::grass::Grass;
+use crate::view::{FocusTarget, MainCamera};
+use crate::WEBGL2;
+use bevy::{
+    anti_alias::taa::TemporalAntiAliasing,
+    camera::Hdr,
+    light::{FogVolume, VolumetricFog, VolumetricLight},
+    pbr::ScreenSpaceAmbientOcclusion,
+    post_process::{
+        auto_exposure::{AutoExposure, AutoExposurePlugin},
+        bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+        dof::{DepthOfField, DepthOfFieldMode},
+        effect_stack::Vignette,
+        motion_blur::MotionBlur,
+    },
+    prelude::*,
+    render::view::ColorGrading,
+    window::{MonitorSelection, PresentMode, WindowMode},
+};
+use serde::Deserialize;
+
+pub struct PostPlugin;
+
+impl Plugin for PostPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Quality>();
+        #[cfg(target_os = "macos")]
+        if std::env::var("BEVY_MMO_MAC_RENDER_QOS").as_deref() == Ok("1") {
+            crate::mac_render_qos::install(app);
+        }
+        #[cfg(target_os = "macos")]
+        if crate::batch::drawable_enabled() {
+            crate::batch::prepare_during_drawable_wait(app);
+        }
+        // 自动曝光用计算着色器统计直方图与亮度，景深和体积雾要对深度纹理做 textureLoad，
+        // 这三项在 WebGL2 的 GLSL 后端都建不出管线，关闭后不再注册。
+        if !WEBGL2 {
+            app.add_plugins(AutoExposurePlugin);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn optimize_motion_blur(app: &App) {
+    use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+    use std::path::Path;
+
+    let assets = app.world().resource::<EmbeddedAssetRegistry>();
+    let path = Path::new("bevy_post_process/motion_blur/motion_blur.wesl");
+    let Some(asset) = assets.remove_asset(path) else {
+        warn!("Bevy 运动模糊着色器路径已变化");
+        return;
+    };
+    let threshold = "    let has_moved_less_than_a_pixel =\n        dot(this_motion_vector * texture_size, this_motion_vector * texture_size) < 1.0;\n";
+    let depth_load = "@if(MULTISAMPLED)\n    let this_depth";
+    let old_guard = "if weight_total <= 0.0 || has_moved_less_than_a_pixel {";
+    let shader = std::str::from_utf8(asset.value()).ok().and_then(|source| {
+        if [threshold, depth_load, old_guard].iter().any(|marker| source.matches(marker).count() != 1) {
+            return None;
+        }
+        // Bevy 对亚像素运动本来就输出中心颜色，提前返回以省去本像素的全部模糊取样。
+        let early = format!("{threshold}    if has_moved_less_than_a_pixel {{\n        return base_color;\n    }}\n\n{depth_load}");
+        Some(source
+            .replacen(threshold, "", 1)
+            .replacen(depth_load, &early, 1)
+            .replacen(old_guard, "if weight_total <= 0.0 {", 1))
+    });
+    if shader.is_none() {
+        warn!("Bevy 运动模糊着色器入口已变化");
+    }
+    assets.insert_asset(path.to_owned(), path, shader.map_or_else(|| asset.value().to_vec(), String::into_bytes));
+}
+
+/// 地图给出的后处理参数。
+#[derive(Deserialize, Resource)]
+#[serde(rename_all = "PascalCase")]
+pub struct Lighting {
+    threshold: f32,
+    bright_offset: f32,
+    light_isolation: f32,
+    blue_shift: f32,
+    middle_grey: f32,
+    expose: f32,
+    min_lum: f32,
+    max_lum: f32,
+}
+
+impl Lighting {
+    pub fn glow(&self) -> Bloom {
+        // 旧版在 gamma 空间筛选亮部，Bevy 在 HDR 线性空间卷积。
+        Bloom {
+            intensity: 0.45 / self.light_isolation,
+            prefilter: BloomPrefilter { threshold: self.threshold.powf(2.2), threshold_softness: self.bright_offset },
+            composite_mode: BloomCompositeMode::Additive,
+            ..Bloom::NATURAL
+        }
+    }
+
+    pub fn grading(&self) -> ColorGrading {
+        let mut grading = ColorGrading::default();
+        grading.global.exposure = (self.expose * self.middle_grey).log2() * 0.35;
+        grading.global.post_saturation = 0.97;
+        grading.shadows.saturation = 1. - self.blue_shift * 0.15;
+        grading.midtones.contrast = 1.035;
+        grading.highlights.gain = 0.94;
+        grading
+    }
+
+    fn exposure(&self) -> AutoExposure {
+        AutoExposure { range: -self.min_lum..=self.max_lum * 0.25, speed_brighten: 1.4, speed_darken: 2., ..default() }
+    }
+}
+
+/// 当前画质。游戏侧的界面开关、滑块和命令行选项映射成这一份状态。
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    pub bloom: bool,
+    pub antialiasing: bool,
+    pub motion_blur: bool,
+    pub auto_exposure: bool,
+    pub volumetric_fog: bool,
+    pub ground_detail: bool,
+    pub depth_of_field: bool,
+    pub fullscreen: bool,
+    pub vsync: bool,
+    pub show_fps: bool,
+    /// 阴影贴图分辨率档位，0 到 1。
+    pub shadow: f32,
+    /// 远裁剪距离档位，0 到 1。
+    pub culling_distance: f32,
+    /// 贴图偏移档位，0 到 1。
+    pub texture_quality: f32,
+    /// 帧率上限，`None` 表示不限。
+    pub max_fps: Option<f32>,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            bloom: true,
+            antialiasing: true,
+            motion_blur: true,
+            auto_exposure: true,
+            volumetric_fog: true,
+            ground_detail: true,
+            depth_of_field: true,
+            fullscreen: false,
+            vsync: true,
+            show_fps: false,
+            shadow: 1.,
+            culling_distance: 1.,
+            texture_quality: 1.,
+            max_fps: None,
+        }
+    }
+}
+
+/// 给主相机和太阳装上后处理组件，并登记地图的后处理参数。
+pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: Lighting) {
+    commands.entity(camera).insert((
+        Hdr,
+        bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default(),
+        Vignette { intensity: 0.19, radius: 0.82, ..default() },
+    ));
+    // 环境光遮蔽与体积雾在 WebGL2 下建不出管线，一并跳过。
+    if !WEBGL2 {
+        commands.entity(camera).insert(ScreenSpaceAmbientOcclusion { radius: 0.65, ..default() });
+        commands.entity(sun).insert(VolumetricLight);
+        commands.spawn((
+            FogVolume {
+                fog_color: Color::srgb(0.89, 0.94, 1.),
+                light_tint: Color::srgb(1., 0.89, 0.72),
+                density_factor: 0.004,
+                absorption: 0.17,
+                scattering: 0.32,
+                scattering_asymmetry: 0.56,
+                ..default()
+            },
+            Transform::from_scale(Vec3::splat(105.)),
+        ));
+    }
+    commands.insert_resource(lighting);
+}
+
+/// 按当前画质装卸主相机、太阳、阴影、草簇和窗口上的组件。
+pub fn sync(
+    mut commands: Commands,
+    quality: Res<Quality>,
+    lighting: Res<Lighting>,
+    camera: Single<Entity, With<MainCamera>>,
+    mut projection: Single<&mut Projection, With<MainCamera>>,
+    mut shadows: ResMut<bevy::light::DirectionalLightShadowMap>,
+    mut grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
+    mut window: Single<&mut Window>,
+) {
+    if !quality.is_changed() {
+        return;
+    }
+    let quality = *quality;
+    let mut camera = commands.entity(*camera);
+    shadows.size = if quality.shadow < 0.33 {
+        512
+    } else if quality.shadow < 0.67 {
+        1024
+    } else {
+        2048
+    };
+    if let Projection::Perspective(p) = &mut **projection {
+        p.far = 80. + 220. * quality.culling_distance;
+    }
+    camera.insert(bevy::render::camera::MipBias(1.75 - 2. * quality.texture_quality));
+    if quality.bloom {
+        camera.insert(lighting.glow());
+    } else {
+        camera.remove::<Bloom>();
+    }
+    // 时域抗锯齿、运动模糊、自动曝光和体积雾在 WebGL2 下建不出管线，选项照常记录但不挂组件。
+    if !WEBGL2 {
+        if quality.antialiasing {
+            camera.insert(TemporalAntiAliasing::default());
+        } else {
+            camera.remove::<(TemporalAntiAliasing, bevy::render::camera::TemporalJitter)>();
+        }
+        if quality.motion_blur {
+            camera.insert(MotionBlur { shutter_angle: 0.12, samples: 4 });
+        } else {
+            camera.remove::<MotionBlur>();
+        }
+        if quality.auto_exposure {
+            camera.insert(lighting.exposure());
+        } else {
+            camera.remove::<AutoExposure>();
+        }
+        if quality.volumetric_fog {
+            camera.insert(VolumetricFog { ambient_intensity: 0.035, step_count: 32, jitter: 0.5, ..default() });
+        } else {
+            camera.remove::<VolumetricFog>();
+        }
+    }
+    camera.insert(if quality.auto_exposure { lighting.grading() } else { ColorGrading::default() });
+    for mut visibility in &mut grass {
+        *visibility = if quality.ground_detail { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    let mode = if quality.fullscreen { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
+    if window.mode != mode {
+        window.mode = mode;
+    }
+    let present = if quality.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    if window.present_mode != present {
+        window.present_mode = present;
+    }
+}
+
+// Bevy 的散景采样半径为 round(弥散圆直径 / 2)。把角色身后 6 米内
+// 的直径控制在一像素以下，防止拉近镜头时将对话人物和近处地面一起虚化。
+pub fn actor_aperture(distance: f32, fov: f32, pixels: u32, sensor: f32) -> f32 {
+    let height = 2. * distance * (fov * 0.5).tan();
+    let depth = 6.;
+    let diameter = 0.9;
+    let aperture = sensor * pixels as f32 * (distance / height) * (depth / (distance + depth))
+        / ((height - sensor).max(f32::EPSILON) * diameter);
+    aperture.max(2.8)
+}
+
+/// 景深跟随角色，并把体积雾块移到角色周围。
+pub fn focus(
+    quality: Res<Quality>,
+    mut commands: Commands,
+    target: Single<(&Transform, &FocusTarget)>,
+    camera: Single<(Entity, &Transform, &Camera, &Projection, Option<&mut DepthOfField>), With<MainCamera>>,
+    mut mist: Single<&mut Transform, (With<FogVolume>, Without<FocusTarget>, Without<MainCamera>)>,
+) {
+    let (id, tf, camera, projection, dof) = camera.into_inner();
+    let (player, focus) = target.into_inner();
+    mist.translation = player.translation;
+    if !quality.depth_of_field {
+        if dof.is_some() {
+            commands.entity(id).remove::<DepthOfField>();
+        }
+        return;
+    }
+    let Projection::Perspective(perspective) = projection else { return };
+    let Some(size) = camera.physical_viewport_size() else { return };
+    // 和相机跟随共用注视点，景深按相机前向深度计算。遮挡拉近时采用实际机位。
+    let target = player.translation + Vec3::Y * focus.height;
+    let distance = tf.forward().dot(target - tf.translation).max(perspective.near);
+    let mut lens = DepthOfField {
+        mode: DepthOfFieldMode::Bokeh,
+        focal_distance: distance,
+        max_circle_of_confusion_diameter: 3.,
+        ..default()
+    };
+    lens.aperture_f_stops = actor_aperture(distance, perspective.fov, size.y, lens.sensor_height);
+    if let Some(mut current) = dof {
+        if current.focal_distance != distance || current.aperture_f_stops != lens.aperture_f_stops {
+            *current = lens;
+        }
+    } else {
+        commands.entity(id).insert(lens);
+    }
+}
+
+/// 帧率显示。关闭时移除已显示的文本。
+pub fn framerate(
+    quality: Res<Quality>,
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut last: Local<(u32, f32)>,
+    mut display: Local<Option<Entity>>,
+    mut labels: Query<&mut Text>,
+) {
+    if !quality.show_fps {
+        if let Some(e) = display.take() {
+            commands.entity(e).despawn();
+        }
+        return;
+    }
+    let id = *display.get_or_insert_with(|| {
+        commands
+            .spawn((
+                Text::new("FPS"),
+                TextShadow::default(),
+                Node { position_type: PositionType::Absolute, top: px(8), left: percent(48), ..default() },
+                GlobalZIndex(200),
+                Pickable::IGNORE,
+            ))
+            .id()
+    });
+    last.0 += 1;
+    last.1 += time.delta_secs();
+    if last.1 > 0.5
+        && let Ok(mut text) = labels.get_mut(id)
+    {
+        text.0 = format!("{:.1} FPS", last.0 as f32 / last.1);
+        *last = (0, 0.);
+    }
+}
+
+/// 帧率上限。网页端交给 winit 的低功耗更新间隔，原生端在帧间补足剩余时间。
+pub fn limit_frames(
+    quality: Res<Quality>,
+    #[cfg(target_arch = "wasm32")] mut winit: ResMut<bevy::winit::WinitSettings>,
+    #[cfg(not(target_arch = "wasm32"))] mut last: Local<Option<std::time::Instant>>,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use bevy::winit::UpdateMode;
+        if !quality.is_changed() {
+            return;
+        }
+        winit.focused_mode = match quality.max_fps {
+            Some(fps) => UpdateMode::reactive_low_power(std::time::Duration::from_secs_f32(1. / fps)),
+            None => UpdateMode::Continuous,
+        };
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{Duration, Instant};
+        let Some(fps) = quality.max_fps else {
+            *last = None;
+            return;
+        };
+        if let Some(prev) = *last
+            && let Some(wait) = Duration::from_secs_f32(1. / fps).checked_sub(prev.elapsed())
+        {
+            std::thread::sleep(wait);
+        }
+        *last = Some(Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_actor_focus_keeps_distant_blur() {
+        let sensor = DepthOfField::default().sensor_height;
+        let fov = 0.83_f32;
+        for pixels in [720, 1080, 1440, 2160] {
+            for distance in [0.3, 1.2, 2., 4., 8., 15.] {
+                let aperture = actor_aperture(distance, fov, pixels, sensor);
+                let h = 2. * distance * (fov * 0.5).tan();
+                let coc = |delta: f32| sensor / (aperture * h * (h - sensor)) * delta * distance / (distance + delta) * pixels as f32;
+                assert!(aperture.is_finite() && aperture >= 2.8);
+                assert!(coc(6.) < 1.);
+                if distance == 1.2 {
+                    assert!(coc(60.) > 1.);
+                }
+            }
+        }
+        assert_eq!(actor_aperture(8., fov, 720, sensor), 2.8);
+    }
+
+    #[test]
+    fn lighting_maps_original_values_to_bloom_and_grading() {
+        // 卧龙村 post.json 的原值，另有 BlueShiftOffset 和 BrightAdd 两个本模块不用的字段。
+        let lighting: Lighting = serde_json::from_str(
+            r#"{"Expose":5.25,"MiddleGrey":0.235,"MinLum":0.2599999,"MaxLum":1.0,"BrightOffset":0.4700005,"LightIsolation":5.645,"BlueShift":0.5200005,"BlueShiftOffset":0.2549999,"Threshold":0.5999996,"BrightAdd":5.0}"#,
+        )
+        .unwrap();
+        let glow = lighting.glow();
+        assert!((glow.intensity - 0.45 / 5.645).abs() < 1e-6);
+        assert!((glow.prefilter.threshold - 0.5999996f32.powf(2.2)).abs() < 1e-5);
+        assert!((glow.prefilter.threshold_softness - 0.4700005).abs() < 1e-6);
+        assert_eq!(glow.composite_mode, BloomCompositeMode::Additive);
+        let grading = lighting.grading();
+        assert!((grading.global.exposure - (5.25 * 0.235f32).log2() * 0.35).abs() < 1e-6);
+        assert!((grading.shadows.saturation - (1. - 0.5200005 * 0.15)).abs() < 1e-6);
+        assert_eq!(lighting.exposure().range, -0.2599999..=0.25);
+    }
+}

@@ -4,4 +4,11 @@ members = [
   "crates/bevy_mmo_core",
   "crates/bevy_mmo_terrain",
   "crates/bevy_mmo_avatar",
+  "crates/bevy_mmo_fx",
+  "crates/bevy_mmo_ui",
+  "crates/bevy_mmo_audio",
+  "crates/bevy_mmo_camera",
+  "crates/bevy_mmo_nav",
+  "crates/bevy_mmo_render",
+  "crates/bevy_mmo_net",
 ]

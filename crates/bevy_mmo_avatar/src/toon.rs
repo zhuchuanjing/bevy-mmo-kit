@@ -53,10 +53,10 @@ pub struct Toon {
 
 impl Material for Toon {
     fn fragment_shader() -> ShaderRef {
-        "shaders/toon.wesl".into()
+        crate::shaders::paths().toon.into()
     }
     fn prepass_fragment_shader() -> ShaderRef {
-        "shaders/shadow.wesl".into()
+        crate::shaders::paths().shadow.into()
     }
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Mask(self.params.x)
@@ -90,10 +90,10 @@ pub struct Outline {
 
 impl Material for Outline {
     fn vertex_shader() -> ShaderRef {
-        "shaders/outline.wesl".into()
+        crate::shaders::paths().outline.into()
     }
     fn fragment_shader() -> ShaderRef {
-        "shaders/outline.wesl".into()
+        crate::shaders::paths().outline.into()
     }
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend

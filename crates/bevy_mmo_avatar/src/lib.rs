@@ -8,3 +8,4 @@ pub mod toon;
 pub mod role_preview;
 pub mod role_sphere;
 pub mod locomotion;
+pub mod shaders;

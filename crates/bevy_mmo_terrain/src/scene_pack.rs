@@ -1,7 +1,11 @@
 //! 场景包：清单、地形高度、模型支撑面与网格换算。
 //!
 //! 文件怎么读、地表颜色贴图实际放在哪里由游戏侧给出，引擎只校验清单与高度并提供查询。
-use crate::{collision::Models, gate_anim::Gate, river::River, scene::MAX_TERRAIN_LAYERS, terrain::height as grid_height};
+use crate::collision::Models;
+use crate::gate_anim::Gate;
+use crate::river::River;
+use crate::scene::MAX_TERRAIN_LAYERS;
+use crate::terrain::height as grid_height;
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::io;

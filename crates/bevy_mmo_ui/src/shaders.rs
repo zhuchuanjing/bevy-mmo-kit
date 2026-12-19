@@ -1,0 +1,57 @@
+//! 着色器的资源路径。
+//!
+//! Bevy 的 `Material::fragment_shader` 是静态方法，取不到实例数据，因此着色器路径只能
+//! 在启动时登记一次，之后所有材质共用同一份。默认路径对应本 crate 的 `shaders/` 目录；
+//! 外部项目在启动时调用 `configure` 换成自己的路径即可。
+use bevy::log::warn;
+use std::sync::OnceLock;
+
+/// 本 crate 用到的着色器资源路径。
+///
+/// 路径是资源服务器里的相对路径，外部项目按自己的资源目录改写即可。
+#[derive(Clone, Copy, Debug)]
+pub struct ShaderPaths {
+    /// ui_image 着色器。
+    pub ui_image: &'static str,
+}
+
+impl Default for ShaderPaths {
+    fn default() -> Self {
+        Self {
+            ui_image: "shaders/ui_image.wesl",
+        }
+    }
+}
+
+static PATHS: OnceLock<ShaderPaths> = OnceLock::new();
+
+/// 登记着色器路径。必须在创建材质前调用；重复调用以第一次为准。
+pub fn configure(paths: ShaderPaths) {
+    if PATHS.set(paths).is_err() {
+        warn!("着色器路径已经登记过，忽略后一次设置");
+    }
+}
+
+/// 当前生效的着色器路径。
+pub fn paths() -> &'static ShaderPaths {
+    PATHS.get_or_init(ShaderPaths::default)
+}
+
+/// crate 内置的着色器源码。调用方把它注册进资源服务器，就不用自己复制文件。
+pub fn embedded_sources() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (paths().ui_image, include_str!("../shaders/ui_image.wesl")),
+    ]
+}
+
+/// 把内置着色器注册成嵌入式资源。加进应用插件组即可。
+pub struct ShaderPlugin;
+
+impl bevy::prelude::Plugin for ShaderPlugin {
+    fn build(&self, app: &mut bevy::prelude::App) {
+        let registry = app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>();
+        for (path, source) in embedded_sources() {
+            registry.insert_asset(std::path::PathBuf::from(path), std::path::Path::new(path), source.as_bytes().to_vec());
+        }
+    }
+}
