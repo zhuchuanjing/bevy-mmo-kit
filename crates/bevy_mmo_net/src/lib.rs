@@ -6,7 +6,10 @@ pub mod wire;
 pub mod exchange;
 #[cfg(target_arch = "wasm32")]
 pub mod web_page;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod native;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod platform;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod site;
 pub mod roster;
