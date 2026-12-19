@@ -1,0 +1,394 @@
+//! 从场景的实体三角面还原碰撞，按水平位置分桶。射线使用 Bevy 自带的双面网格求交。
+use crate::grid::Grid;
+use bevy::{
+    math::Affine3A,
+    picking::mesh_picking::ray_cast::{Backfaces, ray_mesh_intersection},
+    prelude::*,
+};
+use std::{collections::HashMap, io};
+
+#[derive(Default)]
+pub struct Models {
+    walls: HashMap<IVec2, Vec<[f32; 3]>>,
+    triangles: HashMap<IVec2, Vec<[f32; 3]>>,
+    decks: HashMap<IVec2, f32>,
+}
+
+impl Models {
+    pub fn add_layer(&mut self, layer: &Self) -> io::Result<()> {
+        for (to, from) in [(&mut self.walls, &layer.walls), (&mut self.triangles, &layer.triangles)] {
+            for (&cell, vertices) in from {
+                to.entry(cell).or_default().extend_from_slice(vertices);
+            }
+        }
+        for (&id, &height) in &layer.decks {
+            if self.decks.insert(id, height).is_some() {
+                return Err(io::Error::other(format!("重叠的机关支撑格 {id}")));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove_layer(&mut self, layer: &Self) {
+        for (to, from) in [(&mut self.walls, &layer.walls), (&mut self.triangles, &layer.triangles)] {
+            for (cell, vertices) in from {
+                let bucket = to.get_mut(cell).unwrap();
+                debug_assert!(bucket.ends_with(vertices));
+                bucket.truncate(bucket.len() - vertices.len());
+                if bucket.is_empty() { to.remove(cell); }
+            }
+        }
+        for id in layer.decks.keys() { self.decks.remove(id); }
+    }
+
+    fn cell(p: Vec2) -> IVec2 {
+        (p / 4.).floor().as_ivec2()
+    }
+
+    pub fn read(raw: &[u8], surfaces: &[u8], [w, h]: [usize; 2]) -> io::Result<Self> {
+        if raw.len() % 36 != 0 || w == 0 || h == 0 {
+            return Err(io::Error::other("walls.bin 碰撞三角面长度或地图尺寸错误"));
+        }
+        let mut result = Self::default();
+        for record in raw.chunks_exact(36) {
+            let mut words = record.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap()));
+            let tri: [Vec3; 3] = std::array::from_fn(|_| Vec3::new(words.next().unwrap(), words.next().unwrap(), words.next().unwrap()));
+            if tri.iter().any(|p| !p.is_finite() || p.abs().max_element() > 16384.) {
+                return Err(io::Error::other("walls.bin 顶点坐标无效"));
+            }
+            let [p, q, r] = tri.map(|v| v.xz());
+            let a = Self::cell(p.min(q).min(r).max(Vec2::new(0., -(h as f32) * 0.5)));
+            let b = Self::cell(p.max(q).max(r).min(Vec2::new(w as f32 * 0.5, 0.)));
+            for u in a.x..=b.x {
+                for v in a.y..=b.y {
+                    result.walls.entry(IVec2::new(u, v)).or_default().extend(tri.map(|v| v.to_array()));
+                }
+            }
+        }
+        if surfaces.len() % 44 != 0 || w == 0 || h == 0 {
+            return Err(io::Error::other("surfaces.bin 支撑面记录长度或地图尺寸错误"));
+        }
+        for item in surfaces.chunks_exact(44) {
+            let id = u32::from_le_bytes(item[..4].try_into().unwrap()) as usize;
+            let mut data = item[4..].chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap()));
+            let height = data.next().unwrap();
+            let tri: [[f32; 3]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| data.next().unwrap()));
+            let cell = IVec2::new((id / h) as i32, (id % h) as i32);
+            if id >= w * h || !height.is_finite() || !tri.iter().flatten().all(|p| p.is_finite()) || result.decks.insert(cell, height).is_some() {
+                return Err(io::Error::other(format!("surfaces.bin 支撑格 {id} 无效或重复")));
+            }
+            let bucket = Self::cell(Vec2::new(cell.x as f32 + 0.5, -cell.y as f32 - 0.5) * 0.5);
+            let vertices = result.triangles.entry(bucket).or_default();
+            if !vertices.chunks_exact(3).any(|t| t == tri) {
+                vertices.extend(tri);
+            }
+        }
+        Ok(result)
+    }
+
+    // 半米格限定通路。每段再用 Bevy 网格射线检查身前的低栏和墙面，覆盖跨桶移动。
+    fn obstructed(&self, from: Vec2, delta: Vec2, elevation: &impl Fn(Vec2) -> f32) -> bool {
+        let Ok(dir) = Dir3::new(Vec3::new(delta.x, 0., -delta.y)) else { return false };
+        let length = delta.length();
+        let bucket = |p: Vec2| Self::cell(Vec2::new(p.x, -p.y));
+        let a = bucket(from);
+        let b = bucket(from + delta);
+        let mut meshes = [self.walls.get(&a), None];
+        if b != a {
+            meshes[1] = self.walls.get(&b);
+        }
+        if meshes.iter().all(Option::is_none) {
+            return false;
+        }
+        let floor = elevation(from);
+        for vertices in meshes.into_iter().flatten() {
+            let blocked = |level| {
+                let ray = Ray3d::new(Vec3::new(from.x, level, -from.y), dir);
+                ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY, vertices, None, None, None, Backfaces::Include)
+                    .is_some_and(|hit| hit.distance <= length && hit.normal.y.abs() < 0.65)
+            };
+            if blocked(floor + 1.4) {
+                return true;
+            }
+            if blocked(floor + 0.4) {
+                // 已通过半米格边检查的上行台阶，低射线可能只击中踏面前缘。
+                // 必须有实际落脚高度，且在该面上方和头部均无墙体。
+                let landing = elevation(from + delta);
+                if landing <= floor || landing - floor > 0.605 || blocked(landing + 0.02) || blocked(landing + 1.4) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn has_support(&self, p: Vec2) -> bool {
+        self.decks.contains_key(&(p * 2.).floor().as_ivec2())
+    }
+
+    // 只取脚下同一层的支撑面。上层屋顶、桥下河床不会吸附角色。
+    pub fn floor(&self, p: Vec2, level: f32) -> f32 {
+        self.support(p, level, Vec3::Y).0
+    }
+
+    // 高度场沿 (1,0) 至 (0,1) 的对角线切分，世界 Z 轴在 Bevy 中反向。
+    pub fn terrain_normal(heights: &[f32], [nx, nz]: [usize; 2], origin: Vec2, size: Vec2, p: Vec2) -> Vec3 {
+        let limit = Vec2::new((nx - 1) as f32, (nz - 1) as f32);
+        let q = ((p - origin) / size * limit).clamp(Vec2::ZERO, limit);
+        let x = (q.x as usize).min(nx - 2);
+        let z = (q.y as usize).min(nz - 2);
+        let h = &heights[x * nz + z..];
+        let slope = if (q.x - x as f32) + (q.y - z as f32) <= 1. {
+            Vec2::new(h[nz] - h[0], h[1] - h[0])
+        } else {
+            Vec2::new(h[nz + 1] - h[1], h[nz + 1] - h[nz])
+        } * limit / size;
+        Vec3::new(-slope.x, 1., slope.y).normalize_or(Vec3::Y)
+    }
+
+    pub fn support(&self, p: Vec2, level: f32, terrain_normal: Vec3) -> (f32, Vec3) {
+        let deck = self.decks.get(&(p * 2.).floor().as_ivec2());
+        // 只有离散支撑高度时无法从河床推断桥面坡度。
+        let base = deck.map_or((level, terrain_normal), |&y| (y, Vec3::Y));
+        let Some(vertices) = self.triangles.get(&Self::cell(Vec2::new(p.x, -p.y))) else { return base };
+        let ray = Ray3d::new(Vec3::new(p.x, base.0 + 0.35, -p.y), Dir3::NEG_Y);
+        ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY, vertices, None, None, None, Backfaces::Include)
+            .filter(|hit| hit.distance <= 0.7 && hit.normal.y.abs() > 0.65)
+            .map_or(base, |hit| {
+                let n = if hit.normal.y < 0. { -hit.normal } else { hit.normal };
+                (hit.point.y, n.normalize_or(Vec3::Y))
+            })
+    }
+
+    /// 只求射线落点，保留命中高度和侧墙，不对落点作通路或角色位置修正。
+    pub fn pick_ground(
+        &self,
+        ray: Ray3d,
+        max_distance: f32,
+        heights: &[f32],
+        [nx, nz]: [usize; 2],
+        origin: Vec2,
+        size: Vec2,
+    ) -> Option<Vec3> {
+        if nx < 2 || nz < 2 || nx.checked_mul(nz) != Some(heights.len())
+            || !size.is_finite() || size.min_element() <= 0. || !origin.is_finite()
+            || !ray.origin.is_finite() || !ray.direction.is_finite()
+            || !max_distance.is_finite() || max_distance <= 0.
+        {
+            return None;
+        }
+        let mut nearest = None;
+        let mut limit = max_distance;
+        let mut check = |vertices: &[[f32; 3]], faces| {
+            if let Some(hit) = ray_mesh_intersection::<u32>(
+                ray, &Affine3A::IDENTITY, vertices, None, None, None, faces,
+            ) && hit.distance > 0. && hit.distance <= limit {
+                nearest = Some(hit.point);
+                limit = hit.distance;
+            }
+        };
+        let a = ray.origin.xz();
+        let b = ray.get_point(max_distance).xz();
+        // 模型桶按 Bevy XZ 编号。射线可从地图外射入，边界上同时检查相邻桶。
+        let bound = IVec2::splat(4096);
+        crossed_cells(a / 4., b / 4., -bound, bound, |cell| {
+            for mesh in [self.walls.get(&cell), self.triangles.get(&cell)].into_iter().flatten() {
+                check(mesh, Backfaces::Include);
+            }
+        });
+        // 高度场使用 Unity 的正 Z，以及与 terrain::chunks 相同的对角线和绕序。
+        let last = IVec2::new((nx - 1) as i32, (nz - 1) as i32);
+        let unit = size / last.as_vec2();
+        let grid = |p: Vec2| (Vec2::new(p.x, -p.y) - origin) / unit;
+        let vertex = |x: usize, z: usize| [
+            origin.x + x as f32 * unit.x, heights[x * nz + z], -(origin.y + z as f32 * unit.y),
+        ];
+        crossed_cells(grid(a), grid(b), IVec2::ZERO, last - IVec2::ONE, |cell| {
+            let (x, z) = (cell.x as usize, cell.y as usize);
+            let right = vertex(x + 1, z);
+            let up = vertex(x, z + 1);
+            check(&[vertex(x, z), right, up, vertex(x + 1, z + 1), up, right], Backfaces::Cull);
+        });
+        nearest
+    }
+}
+
+// 每列仅扫描线段穿过的行。包含恰好落在边界、角点及垂直射线下的相邻格。
+fn crossed_cells(a: Vec2, b: Vec2, min: IVec2, max: IVec2, mut visit: impl FnMut(IVec2)) {
+    let (start, end) = if a.x <= b.x { (a, b) } else { (b, a) };
+    let delta = end - start;
+    let lower = |v: f32| (v.ceil() as i32).saturating_sub(1);
+    for x in lower(start.x).max(min.x)..=(end.x.floor() as i32).min(max.x) {
+        let (left, right) = if delta.x == 0. {
+            (start.y, end.y)
+        } else {
+            let y = |u: f32| start.y + delta.y * ((u - start.x) / delta.x).clamp(0., 1.);
+            (y(x as f32), y(x as f32 + 1.))
+        };
+        for z in lower(left.min(right)).max(min.y)..=(left.max(right).floor() as i32).min(max.y) {
+            visit(IVec2::new(x, z));
+        }
+    }
+}
+
+pub struct Blocking {
+    pub raw: Vec<u8>,
+    map: i32,
+    width: usize,
+    height: usize,
+    portals: bool,
+}
+
+impl Blocking {
+    pub fn from_bytes(file: &str, raw: Vec<u8>, map: i32, width: usize, height: usize, portals: bool) -> io::Result<Self> {
+        Grid::read(&raw, map, width, height, portals)
+            .ok_or_else(|| io::Error::other(format!("{file} 地图编号、尺寸或长度无效，预期 {width}×{height}，实际 {} 字节", raw.len())))?;
+        Ok(Self { raw, map, width, height, portals })
+    }
+    // 将角色可达的半米格投影到原版落点修正所需的整米格。
+    pub fn route_cells(&self, reachable: &[bool]) -> Vec<u8> {
+        let stride = self.height * 2;
+        let mut cells = Vec::with_capacity(self.width * self.height);
+        for pair in reachable.chunks_exact(stride * 2) {
+            for i in (0..stride).step_by(2) {
+                cells.push(u8::from([i, i + 1, i + stride, i + stride + 1].iter().all(|&k| pair[k])));
+            }
+        }
+        cells
+    }
+
+    pub fn grid(&self) -> Grid<'_> {
+        Grid::read(&self.raw, self.map, self.width, self.height, self.portals).unwrap()
+    }
+    // 攻击视线按服务端 NPC 的有向门户检查，玩家移动仍沿用 grid()。
+    pub fn npc_grid(&self) -> Grid<'_> {
+        Grid::read(&self.raw, self.map, self.width, self.height, true).unwrap()
+    }
+
+    pub fn step(&self, mut p: Vec2, delta: Vec2, models: &Models, elevation: impl Fn(Vec2) -> f32) -> Vec2 {
+        if !delta.is_finite() || delta.length_squared() > (self.width * self.width + self.height * self.height) as f32 {
+            return p;
+        }
+        let grid = self.grid();
+        let clear = |a: Vec2, d: Vec2| grid.clear(a.to_array(), (a + d).to_array()) && !models.obstructed(a, d, &elevation);
+        if delta.length_squared() <= 0.15 * 0.15 && clear(p, delta) {
+            return p + delta;
+        }
+        let origin = p;
+        let n = (delta.length() / 0.15).ceil().max(1.) as usize;
+        let d = delta / n as f32;
+        for _ in 0..n {
+            let before = p;
+            for v in [d, Vec2::new(d.x, 0.), Vec2::new(0., d.y)] {
+                if v != Vec2::ZERO && clear(p, v) {
+                    p += v;
+                    break;
+                }
+            }
+            if !grid.clear(origin.to_array(), p.to_array()) {
+                return before;
+            }
+            if before == p {
+                break;
+            }
+        }
+        p
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sight_respects_directed_portals_without_changing_player_grid() {
+        let raw = vec![2, 0, 0, 0, 1, 0, 1, 0, 7 | 16, 3, 7, 3];
+        let map = Blocking::from_bytes("测试", raw, 2, 1, 1, false).unwrap();
+        let (a, b) = ([0.25, 0.25], [0.75, 0.25]);
+        assert!(map.grid().clear(a, b) && map.grid().clear(b, a));
+        assert!(map.npc_grid().clear(a, b));
+        assert!(!map.npc_grid().clear(b, a));
+        assert!(map.grid().clear(b, a));
+    }
+
+    #[test]
+    fn terrain_support_uses_both_triangles() {
+        let origin = Vec2::new(10., 20.);
+        let size = Vec2::new(4., 2.);
+        let normal = |heights: &[f32], x, z| Models::terrain_normal(heights, [2, 2], origin, size, Vec2::new(x, z));
+        assert_eq!(normal(&[5.; 4], 14., 22.), Vec3::Y);
+        let h = [0., 1., 4., 9.];
+        for (x, z, slope) in [(11., 20.5, Vec3::new(-1., 1., 0.5)), (12., 21., Vec3::new(-1., 1., 0.5)),
+                              (13., 21.5, Vec3::new(-2., 1., 2.5)), (14., 22., Vec3::new(-2., 1., 2.5))] {
+            let n = normal(&h, x, z);
+            assert!(n.distance(slope.normalize()) < 1e-6);
+            assert_eq!(Models::default().support(Vec2::new(x, z), 3., n), (3., n));
+        }
+    }
+
+    #[test]
+    fn support_uses_same_floor_in_both_windings() {
+        let p = Vec2::splat(0.25);
+        let terrain = Vec3::new(0., 1., 1.).normalize();
+        let mut models = Models::default();
+        for reverse in [false, true] {
+            let mut tri = [[0., 4., 0.], [1., 4.5, 0.], [0., 4., -1.]];
+            if reverse { tri.swap(1, 2); }
+            models.triangles.insert(Models::cell(Vec2::new(p.x, -p.y)), tri.to_vec());
+            models.decks.clear();
+            assert_eq!(models.support(p, 0., terrain), (0., terrain));
+            assert_eq!(models.support(p, 5., terrain), (5., terrain));
+            models.decks.insert(IVec2::ZERO, 4.);
+            let (y, n) = models.support(p, 0., terrain);
+            assert_eq!(y, models.floor(p, 0.));
+            assert!((y - 4.125).abs() < 1e-6);
+            assert!(n.distance(Vec3::new(-0.5, 1., 0.).normalize()) < 1e-6);
+            models.decks.insert(IVec2::ZERO, 7.);
+            assert_eq!(models.support(p, 0., terrain), (7., Vec3::Y));
+        }
+    }
+
+    #[test]
+    fn thin_wall_and_overhead() {
+        let shape = [4.0_f32, 0., -1., 4., 0., -3., 4., 2., -2.];
+        let raw = shape.into_iter().flat_map(f32::to_le_bytes).collect::<Vec<_>>();
+        let models = Models::read(&raw, &[], [16, 16]).unwrap();
+        let p = Vec2::new(3.95, 2.);
+        assert!(models.obstructed(p, Vec2::new(0.1, 0.), &|_| 0.));
+        assert!(!models.obstructed(p, Vec2::new(0.1, 0.), &|_| -3.));
+        assert!(!models.obstructed(p, Vec2::new(-0.1, 0.), &|_| 0.));
+    }
+
+    #[test]
+    fn pick_uses_the_rendered_diagonal_and_world_origin() {
+        let ground = Models::default();
+        let at = |x, z: f32, dir, range| {
+            ground.pick_ground(
+                Ray3d::new(Vec3::new(x, 12., -z), dir), range,
+                &[0., 0., 0., 8.], [2, 2], Vec2::new(10., 20.), Vec2::new(4., 2.),
+            )
+        };
+        assert_eq!(at(11., 20.5, Dir3::NEG_Y, 12.), Some(Vec3::new(11., 0., -20.5)));
+        assert_eq!(at(13., 21.5, Dir3::NEG_Y, 12.), Some(Vec3::new(13., 4., -21.5)));
+        assert_eq!(at(14., 22., Dir3::NEG_Y, 4.), Some(Vec3::new(14., 8., -22.)));
+        assert!(at(14., 22., Dir3::NEG_Y, 3.99).is_none());
+        assert!(at(12., 21., Dir3::Y, 200.).is_none());
+        assert!(at(14.01, 21., Dir3::NEG_Y, 200.).is_none());
+    }
+
+    #[test]
+    fn pick_nearest_side_wall_from_both_directions() {
+        let raw: Vec<_> = [16.0_f32, 4.].into_iter()
+            .flat_map(|x| [x, 0., -3., x, 3., -4., x, 0., -5.])
+            .flat_map(f32::to_le_bytes).collect();
+        let ground = Models::read(&raw, &[], [48, 16]).unwrap();
+        let at = |x, dir, range| {
+            ground.pick_ground(
+                Ray3d::new(Vec3::new(x, 1., -4.), dir), range,
+                &[0.; 4], [2, 2], Vec2::ZERO, Vec2::new(24., 8.),
+            )
+        };
+        assert_eq!(at(-1., Dir3::X, 200.).unwrap().x, 4.);
+        assert_eq!(at(21., Dir3::NEG_X, 200.).unwrap().x, 16.);
+        assert!(at(-1., Dir3::X, 4.99).is_none());
+    }
+}

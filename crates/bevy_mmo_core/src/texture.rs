@@ -1,0 +1,148 @@
+//! 接收游戏侧已验收的 ASTC 成品或第二套 BC7 成品，或已校验的线性数据，不在运行时重采样。
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{CompressedImageFormats, ImageAddressMode, ImageSampler, ImageSamplerDescriptor, ktx2_buffer_to_image},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+};
+
+pub fn astc(name: &str, bytes: &[u8], layers: u32, anisotropy: u16) -> Result<Image, String> {
+    let formats = CompressedImageFormats::ASTC_LDR | CompressedImageFormats::BC;
+    let mut image = ktx2_buffer_to_image(bytes, formats, true).map_err(|e| format!("贴图 {name} 解码错误 {e}"))?;
+    let desc = &image.texture_descriptor;
+    let compressed = matches!(desc.format, TextureFormat::Astc { .. } | TextureFormat::Bc7RgbaUnormSrgb);
+    if desc.size.depth_or_array_layers != layers || desc.dimension != TextureDimension::D2 || !compressed {
+        return Err(format!("贴图 {name} 需要 {layers} 层二维 ASTC 或 BC7，实际 {:?} {:?} {:?}", desc.dimension, desc.size, desc.format));
+    }
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: anisotropy,
+        ..ImageSamplerDescriptor::linear()
+    });
+    Ok(image)
+}
+
+/// 逐层连续的原始 RGBA 字节，保留第四通道。权重和烘焙光照均使用线性采样。
+pub fn linear_rgba(name: &str, data: Vec<u8>, width: u32, height: u32, layers: u32) -> Result<Image, String> {
+    let size = Extent3d { width, height, depth_or_array_layers: layers };
+    let len = [width, height, layers].into_iter().try_fold(4usize, |n, d| n.checked_mul(d as usize));
+    if data.is_empty() || len != Some(data.len()) {
+        return Err(format!("数据图 {name} 尺寸 {width}×{height}×{layers} 与 {} 字节不符", data.len()));
+    }
+    let mut image = Image::new(size, TextureDimension::D2, data, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    Ok(image)
+}
+
+/// PNG 字节解码成带 mip 链的 sRGB 贴图，高度必须是层数的整数倍。
+pub fn png_mip(images: &mut Assets<Image>, name: &str, bytes: &[u8], layers: u32, anisotropy: u16, cutoff: Option<f32>) -> Handle<Image> {
+    let raw = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .unwrap_or_else(|e| panic!("贴图 {name} 解码错误 {e}"))
+        .into_rgba8();
+    assert!(layers != 0 && raw.height().is_multiple_of(layers), "贴图 {name} 高度与 {layers} 层不符");
+    mip_texture(images, raw, layers, TextureFormat::Rgba8UnormSrgb, anisotropy, cutoff.map(|alpha| (alpha * 255.).ceil() as u8))
+}
+
+// 每级 mip 在原图的透明裁切阈值下保持叶片覆盖率，避免树冠和草叶远景消失。
+fn preserve_coverage(level: &mut image::RgbaImage, cutoff: u8, coverage: f32) {
+    if level.width().min(level.height()) < 4 || coverage <= 0. || coverage >= 1. {
+        return;
+    }
+    let mut histogram = [0u32; 256];
+    for pixel in level.pixels() {
+        histogram[pixel[3] as usize] += 1;
+    }
+    let expected = (coverage * (level.width() * level.height()) as f32).round() as u32;
+    let mut total = 0u32;
+    let mut best = (u32::MAX, cutoff);
+    for threshold in (1..=255u8).rev() {
+        total += histogram[threshold as usize];
+        let diff = total.abs_diff(expected);
+        if diff < best.0 || (diff == best.0 && threshold.abs_diff(cutoff) < best.1.abs_diff(cutoff)) {
+            best = (diff, threshold);
+        }
+    }
+    let gain = (cutoff as f32 / best.1 as f32).clamp(0.78, 1.6);
+    if gain != 1. {
+        for pixel in level.pixels_mut() {
+            pixel[3] = (pixel[3] as f32 * gain).round() as u8;
+        }
+    }
+}
+
+pub fn mip_texture(images: &mut Assets<Image>, raw: image::RgbaImage, layers: u32, format: TextureFormat, anisotropy: u16, cutoff: Option<u8>) -> Handle<Image> {
+    let (w, h) = (raw.width(), raw.height() / layers);
+    let mut image = Image::new_uninit(Extent3d { width: w, height: h, depth_or_array_layers: layers }, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
+    let mut pixels = Vec::new();
+    for row in 0..layers {
+        let mut part = image::imageops::crop_imm(&raw, 0, row * h, w, h).to_image();
+        let coverage = cutoff.map(|c| part.pixels().filter(|p| p[3] >= c).count() as f32 / (w * h) as f32);
+        loop {
+            if let (Some(c), Some(target)) = (cutoff, coverage)
+                && part.width() < w
+            {
+                // 只修改要上传的数据，不让校正逐层累积。
+                let mut corrected = part.clone();
+                preserve_coverage(&mut corrected, c, target);
+                pixels.extend_from_slice(&corrected);
+            } else {
+                pixels.extend_from_slice(&part);
+            }
+            if part.width() == 1 && part.height() == 1 {
+                break;
+            }
+            part = image::imageops::resize(&part, (part.width() / 2).max(1), (part.height() / 2).max(1), image::imageops::FilterType::Triangle);
+        }
+    }
+    image.data = Some(pixels);
+    image.texture_descriptor.mip_level_count = 1 + w.max(h).ilog2();
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        anisotropy_clamp: anisotropy,
+        ..ImageSamplerDescriptor::linear()
+    });
+    if layers > 1 {
+        image.texture_view_descriptor =
+            Some(TextureViewDescriptor { dimension: Some(if layers == 6 { TextureViewDimension::Cube } else { TextureViewDimension::D2Array }), ..default() });
+    }
+    images.add(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keep_all_linear_channels() {
+        let source: Vec<_> = (0..=255).cycle().take(3 * 256).collect();
+        let image = linear_rgba("权重", source.clone(), 8, 8, 3).unwrap();
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(image.data.unwrap(), source);
+        assert!(linear_rgba("权重", source, 8, 8, 2).is_err());
+        assert!(linear_rgba("光照", Vec::new(), 0, 0, 0).is_err());
+    }
+
+    #[test]
+    fn png_mip_builds_a_mip_chain() {
+        let raw = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(raw).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let mut images = Assets::<Image>::default();
+        let handle = png_mip(&mut images, "测试", &bytes.into_inner(), 1, 1, None);
+        let image = images.get(&handle).unwrap();
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(image.texture_descriptor.size, Extent3d { width: 4, height: 4, depth_or_array_layers: 1 });
+        assert!(image.texture_descriptor.mip_level_count > 1);
+    }
+
+    #[test]
+    fn cutout_coverage_keeps_thin_leaves() {
+        // 缩小时原先 1/4 的叶片只余 85 的透明度，普通阈值裁切会把它们全部剔除。
+        let mut level = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba([41, 80, 23, if x < 2 { 85 } else { 0 }]));
+        preserve_coverage(&mut level, 97, 0.25);
+        assert_eq!(level.pixels().filter(|p| p[3] >= 97).count(), 16);
+        assert!(level.pixels().all(|p| p.0[..3] == [41, 80, 23]));
+    }
+}
