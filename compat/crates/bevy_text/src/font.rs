@@ -78,18 +78,22 @@ pub fn load_font_assets_into_font_collection(
 
         font.alias = format!("asset_id:{asset_id:?}");
 
-        // Each font is registered twice in Parley's FontContext collection, once under its embedded family name,
-        // and once under an alias generated from the asset id.
-        // This to allow look ups by the embedded family name while also ensuring that font asset handles
-        // accurately resolve to the correct font asset.
-        new_family_ids.extend(
-            font_cx
-                .collection
-                .register_fonts(font.data.clone(), None)
-                .iter()
-                .map(|(family_id, _)| *family_id),
-        );
+        let families = font_cx.collection.register_fonts(font.data.clone(), None);
+        new_family_ids.extend(families.iter().map(|(family_id, _)| *family_id));
 
+        // A font handle represents the first face of a collection. Giving distinct families
+        // one alias lets Fontique select a different face when their style attributes tie.
+        if families.len() > 1
+            && let Some((family, _)) = families.iter().find(|(_, faces)| {
+                faces.iter().any(|face| face.index() == 0)
+            })
+            && let Some(name) = font_cx.collection.family_name(*family)
+        {
+            font.alias = name.to_owned();
+            continue;
+        }
+
+        // Keep a unique alias for a single font family, independent of its embedded name.
         font_cx.collection.register_fonts(
             font.data.clone(),
             Some(FontInfoOverride {
