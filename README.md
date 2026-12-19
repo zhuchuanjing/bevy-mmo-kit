@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 | Crate | Capabilities | API docs |
 | --- | --- | --- |
 | [`bevy_mmo_terrain`](crates/bevy_mmo_terrain) | Chunked heightfields with up to 12 terrain layers, baked lightmaps, scenery batching, wind-driven vegetation, model support surfaces and animated gates | [docs.rs](https://docs.rs/bevy_mmo_terrain) |
-| [`bevy_mmo_render`](crates/bevy_mmo_render) | Water with planar reflections, refraction and wading ripples, volumetric fog, post-processing presets, sky and rain materials, and native offscreen capture | [docs.rs](https://docs.rs/bevy_mmo_render) |
+| [`bevy_mmo_render`](crates/bevy_mmo_render) | Water with planar reflections, volumetric fog, sky and rain rendering, .NET weather and celestial sampling, and native offscreen capture | [docs.rs](https://docs.rs/bevy_mmo_render) |
 | [`bevy_mmo_avatar`](crates/bevy_mmo_avatar) | Skeletal skinning, pose sampling and blending, avatar assembly and attachments, toon shading, outlines and in-UI model previews | [docs.rs](https://docs.rs/bevy_mmo_avatar) |
 | [`bevy_mmo_fx`](crates/bevy_mmo_fx) | Hierarchical effect prefabs, animated UVs, glass and emissive materials, and mesh, sprite and bone-attached particle emitters | [docs.rs](https://docs.rs/bevy_mmo_fx) |
 | [`bevy_mmo_ui`](crates/bevy_mmo_ui) | Atlas-backed Bevy UI, nine-slice widgets, separate alpha textures, animated skins, layout metadata and browser IME handling | [docs.rs](https://docs.rs/bevy_mmo_ui) |

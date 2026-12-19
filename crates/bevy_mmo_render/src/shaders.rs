@@ -1,8 +1,8 @@
 //! 着色器的资源路径。
 //!
 //! Bevy 的 `Material::fragment_shader` 是静态方法，取不到实例数据，因此着色器路径只能
-//! 在启动时登记一次，之后所有材质共用同一份。默认路径对应本 crate 的 `shaders/` 目录；
-//! 外部项目在启动时调用 `configure` 换成自己的路径即可。
+//! 在启动时登记一次，之后所有材质共用同一份。`ShaderPlugin` 安装内置着色器，
+//! 外部项目也可在启动时调用 `configure` 换成自己的路径。
 use bevy::log::warn;
 use std::sync::OnceLock;
 
@@ -31,6 +31,12 @@ impl Default for ShaderPaths {
 
 static PATHS: OnceLock<ShaderPaths> = OnceLock::new();
 
+const EMBEDDED: ShaderPaths = ShaderPaths {
+    water: "embedded://bevy_mmo_render/shaders/water.wesl",
+    environment_sky: "embedded://bevy_mmo_render/shaders/environment_sky.wesl",
+    environment_rain: "embedded://bevy_mmo_render/shaders/environment_rain.wesl",
+};
+
 /// 登记着色器路径。必须在创建材质前调用；重复调用以第一次为准。
 pub fn configure(paths: ShaderPaths) {
     if PATHS.set(paths).is_err() {
@@ -45,10 +51,14 @@ pub fn paths() -> &'static ShaderPaths {
 
 /// crate 内置的着色器源码。调用方把它注册进资源服务器，就不用自己复制文件。
 pub fn embedded_sources() -> Vec<(&'static str, &'static str)> {
+    sources(*paths())
+}
+
+fn sources(paths: ShaderPaths) -> Vec<(&'static str, &'static str)> {
     vec![
-        (paths().water, include_str!("../shaders/water.wesl")),
-        (paths().environment_sky, include_str!("../shaders/environment_sky.wesl")),
-        (paths().environment_rain, include_str!("../shaders/environment_rain.wesl")),
+        (paths.water, include_str!("../shaders/water.wesl")),
+        (paths.environment_sky, include_str!("../shaders/environment_sky.wesl")),
+        (paths.environment_rain, include_str!("../shaders/environment_rain.wesl")),
     ]
 }
 
@@ -57,9 +67,31 @@ pub struct ShaderPlugin;
 
 impl bevy::prelude::Plugin for ShaderPlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
+        PATHS.get_or_init(|| EMBEDDED);
         let registry = app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>();
-        for (path, source) in embedded_sources() {
+        for (uri, source) in sources(EMBEDDED) {
+            let path = uri.strip_prefix("embedded://").expect("内置着色器须使用嵌入路径");
             registry.insert_asset(std::path::PathBuf::from(path), std::path::Path::new(path), source.as_bytes().to_vec());
         }
+    }
+}
+
+#[test]
+fn environment_shaders_are_readable_from_the_embedded_source() {
+    use bevy::{asset::{AssetPlugin, AssetServer}, prelude::*, tasks::block_on};
+    use std::path::Path;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), ShaderPlugin));
+    let server = app.world().resource::<AssetServer>();
+    let source = server.get_source("embedded").unwrap();
+    for (uri, expected) in sources(*paths()) {
+        let path = Path::new(uri.strip_prefix("embedded://").unwrap());
+        let mut bytes = Vec::new();
+        block_on(async {
+            let mut reader = source.reader().read(path).await.unwrap();
+            reader.read_to_end(&mut bytes).await.unwrap();
+        });
+        assert_eq!(bytes, expected.as_bytes(), "{uri}");
     }
 }
