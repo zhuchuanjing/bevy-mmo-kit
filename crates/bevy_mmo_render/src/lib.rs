@@ -16,6 +16,8 @@ pub mod shaders;
 pub mod batch;
 #[cfg(feature = "webgl-web")]
 mod webgl_cas;
+#[cfg(feature = "webgl-web")]
+mod webgl_texture;
 
 // 网页端是否使用 WebGL2 后端。WebGL2 走 GLSL 后端：对深度纹理的 textureLoad 无法翻译，
 // 计算着色器与动态存储缓冲不可用，依赖这些能力的管线在 WebGL2 构建下关闭。

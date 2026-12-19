@@ -7,10 +7,12 @@ import bevy_pbr::render::mesh_view_bindings::view;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var diffuse: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var repeat_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: vec4<f32>;
+struct ToonCutoutUniforms {
+    params: vec4<f32>,
+    tint: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> material: ToonCutoutUniforms;
 
-@if(TOON_CUTOUT)
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> tint: vec4<f32>;
 @if(LEAF_COVERAGE || TOON_CUTOUT)
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var coverage: texture_2d<f32>;
 
@@ -18,11 +20,11 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @if(PREPASS_FRAGMENT)
 @fragment fn fragment(mesh:VertexOutput)->FragmentOutput {
 @if(TOON_CUTOUT)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r*tint.a<=params.x {discard;}
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r*material.tint.a<=material.params.x {discard;}
 @elif(LEAF_COVERAGE)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<material.params.x {discard;}
 @elif(MAY_DISCARD)
-    if params.x>0. && textureSampleBias(diffuse,repeat_sampler,mesh.uv,view.mip_bias).a<params.x {discard;}
+    if material.params.x>0. && textureSampleBias(diffuse,repeat_sampler,mesh.uv,view.mip_bias).a<material.params.x {discard;}
     var out:FragmentOutput;
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
     out.frag_depth=mesh.unclipped_depth;
@@ -38,9 +40,9 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @else
 @fragment fn fragment(mesh:VertexOutput){
 @if(TOON_CUTOUT)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r*tint.a<=params.x {discard;}
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r*material.tint.a<=material.params.x {discard;}
 @elif(LEAF_COVERAGE)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<material.params.x {discard;}
 @elif(MAY_DISCARD)
-    if params.x>0. && textureSampleBias(diffuse,repeat_sampler,mesh.uv,view.mip_bias).a<params.x {discard;}
+    if material.params.x>0. && textureSampleBias(diffuse,repeat_sampler,mesh.uv,view.mip_bias).a<material.params.x {discard;}
 }

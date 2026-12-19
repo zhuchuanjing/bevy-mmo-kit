@@ -8,7 +8,6 @@ import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lig
 @if(TERRAIN_WEATHER) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(TERRAIN_WEATHER)
 {
-    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> ground_weather: vec4<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
 }
@@ -17,22 +16,25 @@ import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lig
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var weights: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var map_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var baked: texture_2d<f32>;
-@if(TERRAIN_OFFSETS)
-@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> origins: array<vec4<f32>,6>;
-@if(TERRAIN_GROUPS) {
-    @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> tiles: array<vec4<f32>,12>;
-    @group(constants::MATERIAL_BIND_GROUP) @binding(9) var small_layers: texture_2d_array<f32>;
+struct TerrainUniforms {
+    @if(TERRAIN_GROUPS) tiles: array<vec4<f32>,12>,
+    @if(!TERRAIN_GROUPS) scales: array<vec4<f32>,3>,
+    player: vec4<f32>,
+    @if(TERRAIN_GROUPS) origins: array<vec4<f32>,6>,
+    @if(!TERRAIN_GROUPS) scales_y: array<vec4<f32>,3>,
+    @if(TERRAIN_WEATHER) ground_weather: vec4<f32>,
 }
-@else
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> scales: array<vec4<f32>,3>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<uniform> player: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> terrain: TerrainUniforms;
+@if(TERRAIN_GROUPS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var small_layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var micro: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var micro_sampler: sampler;
-@if(TERRAIN_AXIS_SCALE)
-@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> scales_y: array<vec4<f32>,3>;
 @if(TERRAIN_FOURTH_BLEND) {
-    @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> scales_extra: vec4<f32>;
-    @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> scales_extra_y: vec4<f32>;
+    struct FourthBlendUniforms {
+        scales_extra: vec4<f32>,
+        scales_extra_y: vec4<f32>,
+    }
+    @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
 @if(!TERRAIN_GROUPS)
@@ -42,16 +44,16 @@ fn layer_color(layer:i32, weight:f32, scale:f32, tile:vec2<f32>, dx:vec2<f32>, d
 @if(TERRAIN_FOURTH_BLEND) {
         var tile_scale=vec2<f32>(scale);
         if layer>=12 {
-            tile_scale.y=scales_extra_y[layer-12];
+            tile_scale.y=fourth_blend.scales_extra_y[layer-12];
         }
 @if(TERRAIN_AXIS_SCALE) {
         if layer<12 {
-            tile_scale.y=scales_y[layer/4][layer%4];
+            tile_scale.y=terrain.scales_y[layer/4][layer%4];
         }
 }
 }
 @elif(TERRAIN_AXIS_SCALE)
-        let tile_scale=vec2<f32>(scale,scales_y[layer/4][layer%4]);
+        let tile_scale=vec2<f32>(scale,terrain.scales_y[layer/4][layer%4]);
 @else
         let tile_scale=vec2<f32>(scale);
         let tiling=vec2<f32>(1.)/tile_scale;
@@ -80,12 +82,12 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     var rock_weight=0.;
     for(var i=0; i<count*4; i++) {
         let weight=blends[i/4][i%4];
-        let layer=tiles[i];
+        let layer=terrain.tiles[i];
         if weight>0. && layer.z!=0. {
             let slot=i32(abs(layer.z))-1;
             let scale=layer.xy;
 @if(TERRAIN_OFFSETS) {
-            let pair=origins[i/2];
+            let pair=terrain.origins[i/2];
             let layer_uv=(tile+select(pair.xy,pair.zw,i%2==1))/scale;
 }
 @else
@@ -104,37 +106,37 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     let blend0=textureSample(weights,map_sampler,uv,0);
     let blend1=textureSample(weights,map_sampler,uv,1);
     let blend2=textureSample(weights,map_sampler,uv,2);
-    var color=layer_color(0,blend0.x,scales[0].x,tile,dx,dy)
-        +layer_color(1,blend0.y,scales[0].y,tile,dx,dy)
-        +layer_color(2,blend0.z,scales[0].z,tile,dx,dy)
-        +layer_color(3,blend0.w,scales[0].w,tile,dx,dy)
-        +layer_color(4,blend1.x,scales[1].x,tile,dx,dy)
-        +layer_color(5,blend1.y,scales[1].y,tile,dx,dy)
-        +layer_color(6,blend1.z,scales[1].z,tile,dx,dy)
-        +layer_color(7,blend1.w,scales[1].w,tile,dx,dy)
-        +layer_color(8,blend2.x,scales[2].x,tile,dx,dy)
-        +layer_color(9,blend2.y,scales[2].y,tile,dx,dy);
+    var color=layer_color(0,blend0.x,terrain.scales[0].x,tile,dx,dy)
+        +layer_color(1,blend0.y,terrain.scales[0].y,tile,dx,dy)
+        +layer_color(2,blend0.z,terrain.scales[0].z,tile,dx,dy)
+        +layer_color(3,blend0.w,terrain.scales[0].w,tile,dx,dy)
+        +layer_color(4,blend1.x,terrain.scales[1].x,tile,dx,dy)
+        +layer_color(5,blend1.y,terrain.scales[1].y,tile,dx,dy)
+        +layer_color(6,blend1.z,terrain.scales[1].z,tile,dx,dy)
+        +layer_color(7,blend1.w,terrain.scales[1].w,tile,dx,dy)
+        +layer_color(8,blend2.x,terrain.scales[2].x,tile,dx,dy)
+        +layer_color(9,blend2.y,terrain.scales[2].y,tile,dx,dy);
 @if(TERRAIN_EXTRA_LAYERS) {
-    if scales[2].z>0. {
-        color+=layer_color(10,blend2.z,scales[2].z,tile,dx,dy);
+    if terrain.scales[2].z>0. {
+        color+=layer_color(10,blend2.z,terrain.scales[2].z,tile,dx,dy);
     }
-    if scales[2].w>0. {
-        color+=layer_color(11,blend2.w,scales[2].w,tile,dx,dy);
+    if terrain.scales[2].w>0. {
+        color+=layer_color(11,blend2.w,terrain.scales[2].w,tile,dx,dy);
     }
 }
 @if(TERRAIN_FOURTH_BLEND) {
     let blend3=textureSample(weights,map_sampler,uv,3);
-    if scales_extra.x>0. {
-        color+=layer_color(12,blend3.x,scales_extra.x,tile,dx,dy);
+    if fourth_blend.scales_extra.x>0. {
+        color+=layer_color(12,blend3.x,fourth_blend.scales_extra.x,tile,dx,dy);
     }
-    if scales_extra.y>0. {
-        color+=layer_color(13,blend3.y,scales_extra.y,tile,dx,dy);
+    if fourth_blend.scales_extra.y>0. {
+        color+=layer_color(13,blend3.y,fourth_blend.scales_extra.y,tile,dx,dy);
     }
-    if scales_extra.z>0. {
-        color+=layer_color(14,blend3.z,scales_extra.z,tile,dx,dy);
+    if fourth_blend.scales_extra.z>0. {
+        color+=layer_color(14,blend3.z,fourth_blend.scales_extra.z,tile,dx,dy);
     }
-    if scales_extra.w>0. {
-        color+=layer_color(15,blend3.w,scales_extra.w,tile,dx,dy);
+    if fourth_blend.scales_extra.w>0. {
+        color+=layer_color(15,blend3.w,fourth_blend.scales_extra.w,tile,dx,dy);
     }
 }
     let stone=clamp(blend0.z+blend0.w+blend1.x+blend2.y,0.,1.);
@@ -142,8 +144,8 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     let lm=textureSample(baked,map_sampler,uv);
     let irradiance=clamp(pow(lm.rgb*lm.a*8.,vec3<f32>(2.2)),vec3<f32>(0.28),vec3<f32>(1.85));
     // 脚边接触阴影在树冠遮住直射光时仍然可见，随角色朝向旋转。
-    let d=mesh.world_position.xz-player.xy;
-    let local=vec2<f32>(dot(d,player.zw),dot(d,vec2<f32>(-player.w,player.z)));
+    let d=mesh.world_position.xz-terrain.player.xy;
+    let local=vec2<f32>(dot(d,terrain.player.zw),dot(d,vec2<f32>(-terrain.player.w,terrain.player.z)));
     let halo=length(local*vec2<f32>(1.,1.32));
     let contact=(0.26+0.74*smoothstep(0.08,0.85,halo))*(0.62+0.38*smoothstep(0.04,0.34,halo));
     // 原素材无地表法线纹理，以分层贴图明度的切面梯度补足砖缝和砾石起伏。
@@ -189,12 +191,12 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     color*=vec3<f32>(1.)+dry*vec3<f32>(0.12,0.065,-0.02);
     @if(TERRAIN_WEATHER) {
         var film=0.;
-        if max(ground_weather.x,ground_weather.y)>0. {
+        if max(terrain.ground_weather.x,terrain.ground_weather.y)>0. {
             var snow_map=vec2<f32>(0.5,0.);
-            if ground_weather.y>0. {
+            if terrain.ground_weather.y>0. {
                 snow_map=textureSampleLevel(snow_mask,snow_sampler,world.xz*0.41,0.).rg;
             }
-            let exposed=ground_surface_with_mask(color,detail,roughness,world,n.y,stone,dist,ground_weather.xyz,globals.time,snow_map);
+            let exposed=ground_surface_with_mask(color,detail,roughness,world,n.y,stone,dist,terrain.ground_weather.xyz,globals.time,snow_map);
             color=exposed.color;
             detail=exposed.normal;
             roughness=exposed.roughness;

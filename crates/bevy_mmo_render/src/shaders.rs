@@ -61,6 +61,19 @@ impl bevy::prelude::Plugin for ShaderPlugin {
             let path = uri.strip_prefix("embedded://").expect("内置着色器须使用嵌入路径");
             registry.insert_asset(std::path::PathBuf::from(path), std::path::Path::new(path), source.as_bytes().to_vec());
         }
+        #[cfg(feature = "webgl-web")]
+        {
+            use bevy::{
+                prelude::IntoScheduleConfigs,
+                render::{RenderApp, RenderStartup, init_gpu_resource, texture::FallbackImage},
+            };
+            if let Some(render) = app.get_sub_app_mut(RenderApp) {
+                render.add_systems(
+                    RenderStartup,
+                    crate::webgl_texture::prepare_array_default.after(init_gpu_resource::<FallbackImage>),
+                );
+            }
+        }
     }
 }
 

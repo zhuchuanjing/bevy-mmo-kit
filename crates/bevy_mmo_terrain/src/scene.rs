@@ -37,15 +37,15 @@ pub struct TerrainMaterial {
     lightmap: Handle<Image>,
     #[uniform(5)]
     scales: [Vec4; 3],
-    #[uniform(6)]
+    #[uniform(5)]
     player: Vec4,
     #[texture(7, dimension = "2d_array")]
     #[sampler(8)]
     micro: Handle<Image>,
-    #[uniform(9)]
+    #[uniform(5)]
     scales_y: [Vec4; 3],
     #[cfg(feature = "ground-weather")]
-    #[uniform(11)]
+    #[uniform(5)]
     weather: Vec4,
     #[cfg(feature = "ground-weather")]
     #[texture(12)]
@@ -98,7 +98,7 @@ const BASE_TERRAIN_LAYERS: usize = 12;
 pub struct TerrainFourthBlend {
     #[uniform(100)]
     scales: Vec4,
-    #[uniform(101)]
+    #[uniform(100)]
     scales_y: Vec4,
 }
 

@@ -18,18 +18,18 @@ pub struct LayeredTerrain {
     pub lightmap: Handle<Image>,
     #[uniform(5)]
     pub layers: [Vec4; 12],
-    #[uniform(6)]
+    #[uniform(5)]
     pub player: Vec4,
     #[texture(7, dimension = "2d_array")]
     #[sampler(8)]
     pub micro: Handle<Image>,
     #[texture(9, dimension = "2d_array")]
     pub second: Handle<Image>,
-    #[uniform(10)]
+    #[uniform(5)]
     pub offsets: [Vec4; 6],
     /// 湿度、积雪覆盖和雨量。固定环境传零。
     #[cfg(feature = "ground-weather")]
-    #[uniform(11)]
+    #[uniform(5)]
     pub weather: Vec4,
     /// 已校验的线性积雪遮罩，天气生效时由环境插件提供。
     #[cfg(feature = "ground-weather")]

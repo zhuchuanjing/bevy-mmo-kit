@@ -39,15 +39,15 @@ pub struct Toon {
     pub ramp: Handle<Image>,
     #[uniform(4)]
     pub params: Vec4,
-    #[uniform(5)]
+    #[uniform(4)]
     pub tint: Vec4,
-    #[uniform(6)]
+    #[uniform(4)]
     pub ambient: Vec4,
-    #[uniform(7)]
+    #[uniform(4)]
     pub light: Vec4,
     #[texture(8)]
     pub coverage: Handle<Image>,
-    #[uniform(9)]
+    #[uniform(4)]
     pub direction: Vec4,
 }
 
