@@ -27,6 +27,8 @@ pub struct PostPlugin;
 impl Plugin for PostPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Quality>();
+        #[cfg(feature = "webgl-web")]
+        crate::webgl_cas::install(app);
         #[cfg(target_os = "macos")]
         if std::env::var("BEVY_MMO_MAC_RENDER_QOS").as_deref() == Ok("1") {
             crate::mac_render_qos::install(app);
@@ -39,8 +41,31 @@ impl Plugin for PostPlugin {
         // 这三项在 WebGL2 的 GLSL 后端都建不出管线，关闭后不再注册。
         if !WEBGL2 {
             app.add_plugins(AutoExposurePlugin);
+            #[cfg(all(target_arch = "wasm32", feature = "webgpu-web"))]
+            fix_webgpu_auto_exposure(app);
         }
     }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "webgpu-web"))]
+fn fix_webgpu_auto_exposure(app: &App) {
+    use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+    use std::path::Path;
+
+    let assets = app.world().resource::<EmbeddedAssetRegistry>();
+    let path = Path::new("bevy_post_process/auto_exposure/auto_exposure.wesl");
+    let asset = assets.remove_asset(path).expect("Bevy 自动曝光着色器路径已变化");
+    let mut shader = std::str::from_utf8(asset.value()).expect("Bevy 自动曝光着色器需要 UTF-8").to_owned();
+    // 浏览器的 WGSL 验证要求使用 atomicStore 写入原子直方图计数。
+    for (assignment, store) in [
+        ("histogram_shared[local_invocation_index] = 0u;", "atomicStore(&histogram_shared[local_invocation_index], 0u);"),
+        ("histogram_shared[i] = histogram_sum;", "atomicStore(&histogram_shared[i], histogram_sum);"),
+        ("histogram[i] = 0u;", "atomicStore(&histogram[i], 0u);"),
+    ] {
+        assert_eq!(shader.matches(assignment).count(), 1, "Bevy 自动曝光直方图已变化：{assignment}");
+        shader = shader.replacen(assignment, store, 1);
+    }
+    assets.insert_asset(path.to_owned(), path, shader.into_bytes());
 }
 
 #[cfg(target_os = "macos")]
@@ -162,9 +187,12 @@ impl Default for Quality {
 pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: Lighting) {
     commands.entity(camera).insert((
         Hdr,
-        bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default(),
         Vignette { intensity: 0.19, radius: 0.82, ..default() },
     ));
+    #[cfg(feature = "webgl-web")]
+    commands.entity(camera).insert(crate::webgl_cas::WebGlCas::default());
+    #[cfg(not(feature = "webgl-web"))]
+    commands.entity(camera).insert(bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default());
     // 环境光遮蔽与体积雾在 WebGL2 下建不出管线，一并跳过。
     if !WEBGL2 {
         commands.entity(camera).insert(ScreenSpaceAmbientOcclusion { radius: 0.65, ..default() });
