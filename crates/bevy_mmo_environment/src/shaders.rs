@@ -4,6 +4,12 @@
 //! 在启动时登记一次，之后所有材质共用同一份。`ShaderPlugin` 安装内置着色器，
 //! 外部项目也可在启动时调用 `configure` 换成自己的路径。
 use bevy::log::warn;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    prelude::{Assets, Handle, Image, Resource},
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 use std::sync::OnceLock;
 
 /// 本 crate 用到的着色器资源路径。
@@ -73,12 +79,51 @@ impl bevy::prelude::Plugin for ShaderPlugin {
         // WESL 的跨包导入需要着色器渲染资产显式持有。
         let ground = app.world().resource::<bevy::asset::AssetServer>().load::<bevy::shader::Shader>(GROUND);
         app.insert_resource(GroundShader { _handle: ground });
+        let mask = app.world_mut().resource_mut::<Assets<Image>>().add(snow_mask());
+        app.insert_resource(SnowMask(mask));
     }
 }
 
 #[derive(bevy::prelude::Resource)]
 struct GroundShader {
     _handle: bevy::prelude::Handle<bevy::shader::Shader>,
+}
+
+/// 可平铺的双通道线性遮罩。红色是雪粒起伏，绿色是聚簇与保留差异。
+#[derive(Resource)]
+pub struct SnowMask(pub Handle<Image>);
+
+fn snow_mask() -> Image {
+    let size: u32 = 128;
+    let value = |x: u32, y: u32| {
+        let key = (x.wrapping_mul(3793) ^ y.wrapping_mul(13763)).wrapping_mul(2531011);
+        ((key ^ (key >> 13)) >> 16) as u8
+    };
+    let mut data = Vec::with_capacity((size * size * 2) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let fine = f32::from(value(x, y));
+            let u = x / 8;
+            let v = y / 8;
+            let a = (x % 8) as f32 / 8.;
+            let b = (y % 8) as f32 / 8.;
+            let u_next = (u + 1) % (size / 8);
+            let v_next = (v + 1) % (size / 8);
+            let top = f32::from(value(u, v)) * (1. - a) + f32::from(value(u_next, v)) * a;
+            let bottom = f32::from(value(u, v_next)) * (1. - a) + f32::from(value(u_next, v_next)) * a;
+            data.extend_from_slice(&[fine as u8, (top * (1. - b) + bottom * b).round() as u8]);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        TextureDimension::D2, data, TextureFormat::Rg8Unorm, RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
 }
 
 #[test]
@@ -89,6 +134,7 @@ fn environment_shaders_are_readable_from_the_embedded_source() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Shader>()
+        .init_asset::<Image>()
         .add_plugins(ShaderPlugin);
     let server = app.world().resource::<AssetServer>();
     let source = server.get_source("embedded").unwrap();
@@ -101,4 +147,8 @@ fn environment_shaders_are_readable_from_the_embedded_source() {
         });
         assert_eq!(bytes, expected.as_bytes(), "{uri}");
     }
+    let mask = app.world().resource::<SnowMask>();
+    let image = app.world().resource::<Assets<Image>>().get(&mask.0).unwrap();
+    assert_eq!(image.texture_descriptor.format, TextureFormat::Rg8Unorm);
+    assert_eq!(image.data.as_ref().unwrap().len(), 128 * 128 * 2);
 }

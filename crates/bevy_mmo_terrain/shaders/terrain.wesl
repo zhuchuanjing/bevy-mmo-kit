@@ -4,10 +4,14 @@
 import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights},shadows::fetch_directional_shadow};
-@if(TERRAIN_WEATHER) import bevy_mmo_environment::shaders::ground_weather::ground_surface;
+@if(TERRAIN_WEATHER) import bevy_mmo_environment::shaders::ground_weather::ground_surface_with_mask;
 @if(TERRAIN_WEATHER) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(TERRAIN_WEATHER)
-@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> ground_weather: vec4<f32>;
+{
+    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> ground_weather: vec4<f32>;
+    @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
+    @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
+}
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var tile_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var weights: texture_2d_array<f32>;
@@ -186,7 +190,11 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     @if(TERRAIN_WEATHER) {
         var film=0.;
         if max(ground_weather.x,ground_weather.y)>0. {
-            let exposed=ground_surface(color,detail,roughness,world,n.y,stone,dist,ground_weather.xyz,globals.time);
+            var snow_map=vec2<f32>(0.5,0.);
+            if ground_weather.y>0. {
+                snow_map=textureSampleLevel(snow_mask,snow_sampler,world.xz*0.41,0.).rg;
+            }
+            let exposed=ground_surface_with_mask(color,detail,roughness,world,n.y,stone,dist,ground_weather.xyz,globals.time,snow_map);
             color=exposed.color;
             detail=exposed.normal;
             roughness=exposed.roughness;

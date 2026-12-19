@@ -47,6 +47,10 @@ pub struct TerrainMaterial {
     #[cfg(feature = "ground-weather")]
     #[uniform(11)]
     weather: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(12)]
+    #[sampler(13)]
+    snow_mask: Option<Handle<Image>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -178,23 +182,27 @@ impl TerrainMaterial {
             scales_y: [Vec4::from_slice(&sy[0..4]), Vec4::from_slice(&sy[4..8]), Vec4::from_slice(&sy[8..])],
             #[cfg(feature = "ground-weather")]
             weather: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            snow_mask: None,
         }
     }
 }
 
 /// 接收环境帧的地表湿度、积雪与降雨。固定环境传零。
 #[cfg(feature = "ground-weather")]
-pub fn ground_weather(mats: &mut Assets<TerrainMaterial>, extended: &mut Assets<ExtendedTerrain>, weather: Vec4) {
+pub fn ground_weather(mats: &mut Assets<TerrainMaterial>, extended: &mut Assets<ExtendedTerrain>, weather: Vec4, mask: &Handle<Image>) {
     let changed = |previous: Vec4| (previous - weather).abs().max_element() >= 0.001
         || (weather == Vec4::ZERO && previous != Vec4::ZERO);
     if mats.iter().any(|(_, material)| changed(material.weather)) {
         for (_, material) in mats.iter_mut() {
             material.weather = weather;
+            material.snow_mask = Some(mask.clone());
         }
     }
     if extended.iter().any(|(_, material)| changed(material.base.weather)) {
         for (_, material) in extended.iter_mut() {
             material.base.weather = weather;
+            material.base.snow_mask = Some(mask.clone());
         }
     }
 }
@@ -395,6 +403,10 @@ pub fn spawn_props_with_batching(
                 detail: Some(props.light.clone()),
                 micro: (b.mode == Mode::Opaque).then(|| props.micro.clone()),
                 params: Vec4::new(if masked && !look.solid { cutoff } else { 0. }, 0., alpha, lighting),
+                #[cfg(feature = "ground-weather")]
+                snow: Vec4::new(0., 0., 0., if transparent || lighting == -3. { 0. } else { 1. }),
+                #[cfg(feature = "ground-weather")]
+                snow_mask: None,
             })
         });
         if static_prop {
@@ -419,6 +431,27 @@ pub fn spawn_props_with_batching(
         surface_batches.spawn(commands, meshes);
         crown_batches.spawn(commands, meshes);
         info!("{} 静态地物合批 {} → {} 批", props.name, count + merged, count);
+    }
+}
+
+/// 将同一份积雪量写入地物与植被。透明特效和角色不挂雪。
+#[cfg(feature = "ground-weather")]
+pub fn scenery_snow(surfaces: &mut Assets<Surface>, foliage: &mut Assets<Grass>, cover: f32, mask: &Handle<Image>) {
+    let surfaces_to_update: Vec<_> = surfaces.iter()
+        .filter(|(_, material)| material.snow.w > 0. && material.snow.x != cover)
+        .map(|(id, _)| id).collect();
+    for id in surfaces_to_update {
+        let mut material = surfaces.get_mut(id).unwrap();
+        material.snow.x = cover;
+        material.snow_mask = Some(mask.clone());
+    }
+    let plants_to_update: Vec<_> = foliage.iter()
+        .filter(|(_, material)| material.snow.x != cover)
+        .map(|(id, _)| id).collect();
+    for id in plants_to_update {
+        let mut material = foliage.get_mut(id).unwrap();
+        material.snow.x = cover;
+        material.snow_mask = Some(mask.clone());
     }
 }
 

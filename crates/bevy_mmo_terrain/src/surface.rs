@@ -25,6 +25,14 @@ pub struct Surface {
     #[texture(8)]
     pub coverage: Option<Handle<Image>>,
     pub clockwise: bool,
+    /// X 为当前积雪量，W 为场景表面的接雪系数。
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    pub snow: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(12)]
+    #[sampler(13)]
+    pub snow_mask: Option<Handle<Image>>,
 }
 impl Surface {
     pub fn actor(diffuse: Handle<Image>, spec: Option<Handle<Image>>, coverage: Option<Handle<Image>>, cutoff: f32, clothing: bool) -> Self {
@@ -36,6 +44,10 @@ impl Surface {
             clockwise: false,
             micro: None,
             tint: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            snow: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            snow_mask: None,
         }
     }
 }
@@ -68,6 +80,10 @@ impl Material for Surface {
             descriptor.primitive.cull_mode = None;
         }
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            #[cfg(feature = "ground-weather")]
+            if key.bind_group_data.snow {
+                fragment.shader_defs.push("SCENERY_SNOW".into());
+            }
             if key.bind_group_data.micro {
                 fragment.shader_defs.push("MICRO_SURFACE".into());
             }
@@ -89,6 +105,8 @@ pub struct SurfaceKey {
     coverage: bool,
     clockwise: bool,
     prop_alpha: bool,
+    #[cfg(feature = "ground-weather")]
+    snow: bool,
 }
 
 impl From<&Surface> for SurfaceKey {
@@ -98,6 +116,8 @@ impl From<&Surface> for SurfaceKey {
             coverage: surface.coverage.is_some(),
             clockwise: surface.clockwise,
             prop_alpha: surface.params.z == 2.,
+            #[cfg(feature = "ground-weather")]
+            snow: surface.snow.w > 0.,
         }
     }
 }

@@ -23,6 +23,13 @@ pub struct Grass {
     coverage: Option<Handle<Image>>,
     exact_coverage: bool,
     billboard: bool,
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    pub(crate) snow: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(12)]
+    #[sampler(13)]
+    pub(crate) snow_mask: Option<Handle<Image>>,
 }
 
 impl Grass {
@@ -35,6 +42,10 @@ impl Grass {
             coverage: None,
             exact_coverage: false,
             billboard: shape == Shape::Billboard,
+            #[cfg(feature = "ground-weather")]
+            snow: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            snow_mask: None,
         }
     }
     pub fn with_coverage(mut self, coverage: Handle<Image>) -> Self {
@@ -44,7 +55,13 @@ impl Grass {
     }
 
     pub fn crown(diffuse: Handle<Image>, light: Handle<Image>, coverage: Option<Handle<Image>>, lighting: f32, cutoff: f32) -> Self {
-        Self { diffuse, light, coverage, params: Vec4::new(cutoff, 0., 0., lighting), ground: Vec4::ZERO, exact_coverage: false, billboard: false }
+        Self {
+            diffuse, light, coverage, params: Vec4::new(cutoff, 0., 0., lighting), ground: Vec4::ZERO, exact_coverage: false, billboard: false,
+            #[cfg(feature = "ground-weather")]
+            snow: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            snow_mask: None,
+        }
     }
 }
 
@@ -90,6 +107,8 @@ impl Material for Grass {
         }
         if let Some(fragment) = desc.fragment.as_mut() {
             fragment.shader_defs.push("FOLIAGE".into());
+            #[cfg(feature = "ground-weather")]
+            fragment.shader_defs.push("SCENERY_SNOW".into());
             if key.bind_group_data.coverage {
                 fragment.shader_defs.push("LEAF_COVERAGE".into());
                 // 树冠沿用 ASTC 解码透明度的预通道缓存，草簇则以原始遮罩为准。

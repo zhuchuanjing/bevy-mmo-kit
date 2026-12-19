@@ -31,6 +31,11 @@ pub struct LayeredTerrain {
     #[cfg(feature = "ground-weather")]
     #[uniform(11)]
     pub weather: Vec4,
+    /// 已校验的线性积雪遮罩，天气生效时由环境插件提供。
+    #[cfg(feature = "ground-weather")]
+    #[texture(12)]
+    #[sampler(13)]
+    pub snow_mask: Option<Handle<Image>>,
 }
 
 impl Material for LayeredTerrain {

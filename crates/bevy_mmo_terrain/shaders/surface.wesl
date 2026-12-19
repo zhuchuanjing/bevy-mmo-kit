@@ -4,6 +4,12 @@
 import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights,globals},shadows::fetch_directional_shadow};
+@if(SCENERY_SNOW) import bevy_mmo_environment::shaders::ground_weather::scenery_snow;
+@if(SCENERY_SNOW) {
+    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> snow_amount: vec4<f32>;
+    @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
+    @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
+}
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var diffuse: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var repeat_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var detail: texture_2d<f32>;
@@ -104,6 +110,25 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     let diffuse_light=abs(dot(lit_normal,sun));
 @else
     let diffuse_light=max(0.,dot(lit_normal,sun));
+    @if(SCENERY_SNOW) {
+        var snow_layer=0.;
+        if snow_amount.x>0. {
+            let snow_position=mesh.world_position.xyz;
+            let pattern=textureSampleLevel(snow_mask,snow_sampler,snow_position.xz*0.46+snow_position.y*vec2<f32>(0.19,-0.08),0.).rg;
+            @if(FOLIAGE) {
+                let crown=params.w<0.;
+                let leaf_body=smoothstep(0.35,0.90,tex.a);
+                let support=select((1.-smoothstep(0.27,0.86,mesh.uv.y))*leaf_body,leaf_body,crown);
+                let coat=scenery_snow(color,snow_position,N.y,support,snow_amount.x,pattern,crown,!crown);
+            }
+            @else {
+                let relief=clamp(0.65+0.35*dot(tex.rgb,vec3<f32>(0.21,0.72,0.07))+0.25*slope_mask,0.,1.);
+                let coat=scenery_snow(color,snow_position,N.y,relief,snow_amount.x*snow_amount.w,pattern,false,false);
+            }
+            color=coat.rgb;
+            snow_layer=coat.a;
+        }
+    }
     let hemi=saturate(0.5+0.5*lit_normal.y);
     let bounce=mix(vec3<f32>(0.58,0.49,0.40),vec3<f32>(0.73,0.84,1.04),hemi);
     let ambient=mix(bounce,vec3<f32>(1.16,1.065,0.93),shadow);
@@ -117,6 +142,8 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
         let scatter=(0.062+0.93*through*through*through+0.24*edge*edge)*(0.17+0.83*shadow);
         let pigment=select(vec3<f32>(1.,1.,0.52),vec3<f32>(1.,0.61,0.48),params.w == -2. && tex.r>tex.g);
         color+=tex.rgb*mesh.color.rgb*pigment*scatter;
+@if(SCENERY_SNOW)
+        color-=tex.rgb*mesh.color.rgb*pigment*scatter*snow_layer*0.7;
         color*=mix(vec3<f32>(0.73,0.87,1.09),vec3<f32>(1.10,1.055,0.97),shadow);
 }
     if params.w == -3. {

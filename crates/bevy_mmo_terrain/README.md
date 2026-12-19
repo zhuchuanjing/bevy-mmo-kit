@@ -17,14 +17,15 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.2"
+bevy_mmo_terrain = "0.1.3"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`
-for wet ground, puddle ripples and snow cover. Use
+for wet ground, puddle ripples and snow cover on terrain, foliage and scenery. Use
 `EnvironmentFrame::ground_material` to supply the same ground state to terrain
-materials. The map supplies the ground textures and excludes fixed scenes from
-dynamic weather.
+materials. `scene::scenery_snow` applies the same simulated snow level to grass
+tips, tree crowns and upward-facing scenery. The shared linear `SnowMask`
+modulates grain and coverage while each material keeps its own alpha and maps.
 
 ## License
 
