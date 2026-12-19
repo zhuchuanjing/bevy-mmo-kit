@@ -28,7 +28,7 @@ fn vertex(v: Vertex) -> Drop {
     let point = rain.volume.xyz + offset;
     let direction = normalize(speed);
     let billboard = normalize(cross(direction, view.world_position.xyz - point) + vec3<f32>(0.00001));
-    let size = mix(0.025, 0.083, v.position.y);
+    let size = mix(0.028, 0.125, v.position.y);
     let snow_corner = point + vec3<f32>(0., 1., 0.) * ((v.uv.y - 0.5) * size)
         + billboard * ((v.uv.x - 0.5) * size);
     let rain_corner = point + direction * (v.uv.y * 0.54) + billboard * ((v.uv.x - 0.5) * 0.025);
@@ -48,5 +48,5 @@ fn fragment(in: Drop) -> @location(0) vec4<f32> {
     let streak = (1. - abs(in.uv.x * 2. - 1.)) * sin(in.uv.y * 3.141593);
     let flake = 1. - smoothstep(0.13, 0.47, distance(in.uv, vec2<f32>(0.5)));
     let tint = mix(vec3<f32>(0.45, 0.56, 0.72), vec3<f32>(0.85, 0.91, 1.), in.flake);
-    return vec4<f32>(tint * rain.motion.y, mix(streak * 0.57, flake * 0.83, in.flake) * in.opacity);
+    return vec4<f32>(tint * rain.motion.y, mix(streak * 0.57, flake * 0.92, in.flake) * in.opacity);
 }

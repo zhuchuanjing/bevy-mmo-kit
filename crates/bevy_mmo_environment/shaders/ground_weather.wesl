@@ -34,13 +34,15 @@ fn ground_surface_with_mask(
     let p = position.xz;
     let drainage = noise(p * 0.41) * 0.68 + noise(p * 1.77) * 0.32;
     let puddle = smoothstep(0.61, 0.94, up) * smoothstep(0.57, 0.80, weather.x - 0.35 * drainage);
-    let hold = smoothstep(0.45, 0.95, up) * (0.66 + 0.34 * drainage);
-    let snow = smoothstep(0.20, 0.62, weather.y + hold * 0.37 - 0.16 * stone + snow_map.y * 0.14) * weather.y * hold;
+    let hold = smoothstep(0.42, 0.96, up);
+    let resistance = 0.12 + 0.72 * drainage + 0.09 * stone;
+    let snow_depth = (1.50 * weather.y + 0.12 * snow_map.y) * hold;
+    let snow = smoothstep(resistance - 0.055, resistance + 0.065, snow_depth) * smoothstep(0.015, 0.09, weather.y);
     let film = saturate(puddle + weather.x * (0.14 + 0.21 * stone)) * (1. - snow);
     let wet = color * mix(vec3<f32>(1.), mix(vec3<f32>(0.56, 0.62, 0.67), vec3<f32>(0.75, 0.79, 0.81), stone), weather.x * (1. - snow));
-    let micro = mix(0.62, 0.91, mix(0.5, snow_map.x, 1. - smoothstep(7., 24., distance)));
-    let snow_color = vec3<f32>(0.77, 0.84, 0.90) * micro * (0.92 + 0.08 * drainage);
-    var detail = normalize(mix(normal, vec3<f32>(0., 1., 0.), puddle * 0.6));
+    let grain = mix(0.88, 1., mix(0.5, snow_map.x, 1. - smoothstep(7., 24., distance)));
+    let snow_color = vec3<f32>(0.91, 0.94, 0.97) * grain;
+    var detail = normalize(mix(normal, vec3<f32>(0., 1., 0.), puddle * 0.6 + snow * 0.24));
     if weather.z > 0. && puddle > 0. && distance < 18. {
         let cell = floor(p * 2.5);
         let seed = hash(cell);
@@ -66,13 +68,13 @@ fn scenery_snow(
     snow_amount: f32, snow_map: vec2<f32>, canopy: bool, grass: bool,
 ) -> vec4<f32> {
     let drift = noise(position.xz * 0.71 + position.y * 0.19);
-    let slope = smoothstep(0.16, 0.72, normal_y);
-    let shell = select(slope, smoothstep(-0.15, 0.84, normal_y) * 0.65, canopy);
-    let grip = select(shell, texture_support * 0.44, grass);
-    let support = mix(0.68, 1., texture_support);
-    let crust = smoothstep(0.2, 0.72, snow_amount + drift * 0.31 + snow_map.y * 0.17);
-    let snow = saturate(snow_amount * grip * support * crust * select(1.55, 1.2, canopy || grass));
-    let grain = mix(0.68, 0.94, snow_map.x);
-    let frost = vec3<f32>(0.81, 0.88, 0.96) * grain;
+    let roof = smoothstep(0.18, 0.67, normal_y);
+    let branch = smoothstep(-0.03, 0.75, normal_y) * texture_support;
+    let grip = select(select(roof, branch, canopy), texture_support * 0.57, grass);
+    let ridge = 0.16 + 0.64 * drift + 0.12 * snow_map.y;
+    let snow = smoothstep(ridge - 0.045, ridge + 0.065, snow_amount * grip * 1.90)
+        * smoothstep(0.01, 0.10, snow_amount);
+    let pale = select(vec3<f32>(0.89, 0.93, 0.97), vec3<f32>(0.77, 0.83, 0.89), canopy);
+    let frost = pale * mix(0.83, 1., snow_map.x);
     return vec4<f32>(mix(color, frost, snow), snow);
 }
