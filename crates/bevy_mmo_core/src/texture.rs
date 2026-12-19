@@ -3,7 +3,7 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, ImageAddressMode, ImageSampler, ImageSamplerDescriptor, ktx2_buffer_to_image},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
+    render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension},
 };
 
 pub fn astc(name: &str, bytes: &[u8], layers: u32, anisotropy: u16) -> Result<Image, String> {
@@ -22,6 +22,50 @@ pub fn astc(name: &str, bytes: &[u8], layers: u32, anisotropy: u16) -> Result<Im
         ..ImageSamplerDescriptor::linear()
     });
     Ok(image)
+}
+
+/// WebGL2 会按物理尺寸猜测纹理目标。避免将方形的 6 层倍数二维数组误分配为立方纹理。
+pub fn prepare_webgl_2d_array(name: &str, image: &mut Image) -> Result<(), String> {
+    let desc = &image.texture_descriptor;
+    let Some(view) = image.texture_view_descriptor.as_mut() else { return Ok(()) };
+    let size = desc.size;
+    let layers = size.depth_or_array_layers;
+    if view.dimension != Some(TextureViewDimension::D2Array)
+        || desc.dimension != TextureDimension::D2
+        || size.width != size.height
+        || desc.sample_count != 1
+        || layers < 6
+        || !layers.is_multiple_of(6)
+    {
+        return Ok(());
+    }
+    let (block_width, block_height) = desc.format.block_dimensions();
+    let block_bytes = desc.format.block_copy_size(None).ok_or_else(|| format!("贴图 {name} 无法计算数据块字节数"))?;
+    let data = image.data.as_ref().ok_or_else(|| format!("贴图 {name} 缺少二维数组数据"))?;
+    if image.data_order != TextureDataOrder::MipMajor {
+        return Err(format!("贴图 {name} 的纹理数组需要按 mip 存放"));
+    }
+    let mut offset = 0;
+    let mut padded = Vec::with_capacity(data.len() + data.len() / layers as usize);
+    for mip in 0..desc.mip_level_count {
+        let level = size.mip_level_size(mip, desc.dimension);
+        let layer_bytes = (level.width.div_ceil(block_width) * level.height.div_ceil(block_height) * block_bytes) as usize;
+        let end = offset + layer_bytes * layers as usize;
+        let pixels = data.get(offset..end).ok_or_else(|| format!("贴图 {name} 第 {mip} 级数组数据不完整"))?;
+        padded.extend_from_slice(pixels);
+        padded.extend_from_slice(&pixels[pixels.len() - layer_bytes..]);
+        offset = end;
+    }
+    if offset != data.len() {
+        return Err(format!("贴图 {name} 数组数据长度不符，读取 {offset} 字节，实际 {} 字节", data.len()));
+    }
+    // 只在物理末尾追加一层，材质仍通过原层数和顺序访问贴图。
+    image.texture_descriptor.size.depth_or_array_layers += 1;
+    if view.array_layer_count.is_none() {
+        view.array_layer_count = Some(layers - view.base_array_layer);
+    }
+    image.data = Some(padded);
+    Ok(())
 }
 
 /// 逐层连续的原始 RGBA 字节，保留第四通道。权重和烘焙光照均使用线性采样。

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "ASTC / BC7 texture loading, mip generation, and keyframe curve sampling."
 license = "MIT OR Apache-2.0"
