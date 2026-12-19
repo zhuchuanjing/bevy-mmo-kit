@@ -7,6 +7,7 @@ pub mod prefab_glass;
 pub mod prefab_glow;
 pub mod prefab_particles;
 pub mod particle;
+pub mod particle_alpha;
 pub mod sprite_emitter;
 pub mod fountain;
 pub mod shaders;
