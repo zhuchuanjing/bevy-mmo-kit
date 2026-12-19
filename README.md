@@ -24,22 +24,14 @@ side.
 | `bevy_mmo_nav` | Ground height and blocking queries, detour cache, pathfinding bridge |
 | `bevy_mmo_net` | Binary frame transport, async requests, web entry bridge, native bootstrap |
 
-## Bevy versions
+## Releases
 
-Two tracks are published from the same sources:
-
-- **crates.io** — built against the latest stable Bevy release. `cargo add bevy_mmo_core`.
-- **`main` branch** — built against Bevy `main`, for projects that track the engine
-  upstream.
+This repository is the source for the `bevy_mmo_*` crates. Engine changes land here
+and are released to crates.io. The crates currently use Bevy 0.20.
 
 ```toml
-# crates.io
 [dependencies]
 bevy_mmo_core = "0.1"
-
-# Bevy main
-[dependencies]
-bevy_mmo_core = { git = "https://github.com/zhuchuanjing/bevy-mmo-kit", branch = "main" }
 ```
 
 ## 中文说明
@@ -48,7 +40,7 @@ bevy_mmo_core = { git = "https://github.com/zhuchuanjing/bevy-mmo-kit", branch =
 换装、界面、粒子、音频、渲染、相机、导航与运行时。引擎侧只保留通用能力，贴图目录、
 动作表、外观清单和玩法数值都由调用方提供。
 
-Bevy 版本分两条轨：crates.io 上的稳定版可以直接 `cargo add`；`main` 分支跟随 Bevy 主线。
+引擎改动在本仓库提交，并发布到 crates.io。当前发布版使用 Bevy 0.20。
 
 ## License
 

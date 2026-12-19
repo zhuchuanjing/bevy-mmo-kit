@@ -11,7 +11,9 @@ pub mod world_environment;
 pub mod mac_render_qos;
 pub mod benchmark;
 pub mod capture;
-pub mod view;
+pub use bevy_mmo_camera::view;
+pub mod area_fog;
+pub mod sky_fog;
 pub mod shaders;
 pub mod batch;
 
