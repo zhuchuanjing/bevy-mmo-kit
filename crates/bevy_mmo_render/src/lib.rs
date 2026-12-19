@@ -8,8 +8,10 @@ pub mod post_ssao;
 pub mod water;
 pub mod environment;
 pub mod world_environment;
+#[cfg(target_os = "macos")]
 pub mod mac_render_qos;
 pub mod benchmark;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
 pub use bevy_mmo_camera::view;
 pub mod area_fog;

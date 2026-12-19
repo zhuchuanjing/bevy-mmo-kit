@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_render"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Post processing, volumetric fog, SSAO, water reflection, world weather and offscreen capture."
 license = "MIT OR Apache-2.0"
