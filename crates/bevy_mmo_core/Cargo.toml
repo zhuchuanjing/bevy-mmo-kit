@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "ASTC / BC7 texture loading, mip generation, and keyframe curve sampling."
 license = "MIT OR Apache-2.0"
@@ -15,3 +15,6 @@ bevy = { version = "0.20", default-features = false, features = ["std", "bevy_as
 serde = { version = "1", features = ["derive"] }
 wgpu = { version = "30.0.2", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(all(target_family = "wasm", target_feature = "atomics"))'.dependencies]
+send_wrapper = "0.6"

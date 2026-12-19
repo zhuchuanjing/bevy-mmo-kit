@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_terrain"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Height fields, layered terrain, scenery batching, grass, scene assembly."
 license = "MIT OR Apache-2.0"
@@ -16,3 +16,6 @@ bevy_mmo_core = { version = "0.1.0", path = "../bevy_mmo_core" }
 serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
