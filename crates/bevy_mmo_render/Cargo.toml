@@ -15,7 +15,7 @@ webgl-web = ["bevy/webgl2"]
 webgpu-web = ["bevy/webgpu"]
 
 [dependencies]
-bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_shader", "bevy_post_process", "bevy_anti_alias", "bevy_camera", "bevy_light", "bevy_mesh", "bevy_winit", "picking", "ktx2", "png", "zstd_rust"] }
+bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_shader", "bevy_post_process", "bevy_anti_alias", "bevy_camera", "bevy_light", "bevy_mesh", "bevy_winit", "bevy_ui", "bevy_text", "picking", "ktx2", "png", "zstd_rust"] }
 bevy_mmo_terrain = { version = "0.1.0", path = "../bevy_mmo_terrain" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
