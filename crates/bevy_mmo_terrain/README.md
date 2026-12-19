@@ -20,6 +20,26 @@ numbers all stay outside.
 bevy_mmo_terrain = "0.1"
 ```
 
+## Shader paths
+
+The materials reference their WESL by resource path. `bevy_mmo_terrain` bundles its
+own shaders and registers them as embedded assets, so the defaults work out of the
+box:
+
+```rust
+app.add_plugins(bevy_mmo_terrain::shaders::TerrainShaderPlugin);
+```
+
+Projects that ship their own shaders point the engine at them before the first
+material is created:
+
+```rust
+bevy_mmo_terrain::shaders::configure(bevy_mmo_terrain::shaders::ShaderPaths {
+    surface: "my_assets/surface.wesl",
+    ..Default::default()
+});
+```
+
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
