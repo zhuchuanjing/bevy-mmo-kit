@@ -139,6 +139,7 @@ fn environment_shaders_are_readable_from_the_embedded_source() {
     let server = app.world().resource::<AssetServer>();
     let source = server.get_source("embedded").unwrap();
     for (uri, expected) in sources(*paths()) {
+        expected.parse::<wesl::syntax::TranslationUnit>().unwrap_or_else(|error| panic!("{uri}：{error}"));
         let path = Path::new(uri.strip_prefix("embedded://").unwrap());
         let mut bytes = Vec::new();
         block_on(async {

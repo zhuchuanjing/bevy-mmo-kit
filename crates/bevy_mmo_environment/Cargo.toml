@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_environment"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "World clocks, seasonal weather, celestial sky, precipitation, and ground weather for Bevy."
 license = "MIT OR Apache-2.0"
@@ -12,3 +12,6 @@ categories = ["game-development", "rendering"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_pbr", "bevy_shader", "bevy_camera", "bevy_light", "bevy_mesh"] }
+
+[dev-dependencies]
+wesl = "0.6"

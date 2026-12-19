@@ -70,8 +70,8 @@ fn scenery_snow(
     let shell = select(slope, smoothstep(-0.15, 0.84, normal_y) * 0.65, canopy);
     let grip = select(shell, texture_support * 0.44, grass);
     let support = mix(0.68, 1., texture_support);
-    let patch = smoothstep(0.2, 0.72, snow_amount + drift * 0.31 + snow_map.y * 0.17);
-    let snow = saturate(snow_amount * grip * support * patch * select(1.55, 1.2, canopy || grass));
+    let crust = smoothstep(0.2, 0.72, snow_amount + drift * 0.31 + snow_map.y * 0.17);
+    let snow = saturate(snow_amount * grip * support * crust * select(1.55, 1.2, canopy || grass));
     let grain = mix(0.68, 0.94, snow_map.x);
     let frost = vec3<f32>(0.81, 0.88, 0.96) * grain;
     return vec4<f32>(mix(color, frost, snow), snow);
