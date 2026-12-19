@@ -1,52 +1,52 @@
 # bevy-mmo-kit
 
-Reusable [Bevy](https://bevy.org) extensions extracted from the client engine of
-**Jiang Hun Three Kingdoms** (将魂三国), a long-running 3D MMORPG.
+Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D game clients, extracted from the engine of **Jiang Hun Three Kingdoms** (将魂三国), a long-running 3D MMORPG. The ten Rust crates cover scene rendering, character animation, UI, audio, navigation and client networking.
 
-The crates here cover the engine side of a large-scale client: terrain and vegetation,
-character animation and avatar assembly, UI atlases, particles, audio, camera work,
-navigation, and the runtime plumbing around them. Every crate keeps game-specific rules
-— resource locations, action tables, appearance lists, gameplay numbers — on the caller
-side.
+![Wolong Village in game, with riverside vegetation, layered terrain and water reflections](https://github.com/user-attachments/assets/1415fa81-cdba-4bee-ad6f-a166ea55f083)
 
-## Crates
+*Wolong Village (卧龙村) in the Bevy client of Jiang Hun Three Kingdoms Classic.*
 
-| Crate | What it covers |
-| --- | --- |
-| `bevy_mmo_core` | ASTC / BC7 texture loading, mip generation, keyframe curve sampling |
-| `bevy_mmo_terrain` | Height fields, layered terrain, scenery batching, grass, scene assembly |
-| `bevy_mmo_avatar` | Skinned characters, pose blending, toon ramps, in-window model previews |
-| `bevy_mmo_fx` | Prefab instantiation, particle systems, glass and glow materials |
-| `bevy_mmo_ui` | Atlas slicing, UI markup interpretation, widget skins, IME bridge |
-| `bevy_mmo_audio` | UnityWeb audio extraction, playback layers, scene music state machine |
-| `bevy_mmo_render` | Post processing, volumetric fog, water reflections, sky and weather |
-| `bevy_mmo_camera` | Orbit camera, follow logic, occlusion probes |
-| `bevy_mmo_nav` | Ground height and blocking queries, detour cache, pathfinding bridge |
-| `bevy_mmo_net` | Binary frame transport, async requests, web entry bridge, native bootstrap |
+## Gameplay showcase
 
-## Releases
+**22 seconds of in-game footage** showing the follow camera, character animation and live changes to outfits and weapons.
 
-This repository is the source for the `bevy_mmo_*` crates. Engine changes land here
-and are released to crates.io. The crates currently use Bevy 0.20.
+https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 
-```toml
-[dependencies]
-bevy_mmo_core = "0.1"
+[Watch the clip on Bilibili](https://www.bilibili.com/video/BV1SPUVzoEdt/)
+
+| Skinned avatar and weapon attachments | Atlas-based equipment UI |
+| :---: | :---: |
+| ![An armored character holding a polearm in Wolong Village](https://github.com/user-attachments/assets/083ff73b-72de-4087-ba98-94422a284ff9) | ![The equipment and character stats panels open over the game world](https://github.com/user-attachments/assets/1b917904-8f2f-42e6-9d21-5799b09d243b) |
+
+## Engine capabilities
+
+| Crate | Capabilities | API docs |
+| --- | --- | --- |
+| [`bevy_mmo_terrain`](crates/bevy_mmo_terrain) | Chunked heightfields with up to 12 terrain layers, baked lightmaps, scenery batching, wind-driven vegetation, model support surfaces and animated gates | [docs.rs](https://docs.rs/bevy_mmo_terrain) |
+| [`bevy_mmo_render`](crates/bevy_mmo_render) | Water with planar reflections, refraction and wading ripples, volumetric fog, post-processing presets, sky and rain materials, and native offscreen capture | [docs.rs](https://docs.rs/bevy_mmo_render) |
+| [`bevy_mmo_avatar`](crates/bevy_mmo_avatar) | Skeletal skinning, pose sampling and blending, avatar assembly and attachments, toon shading, outlines and in-UI model previews | [docs.rs](https://docs.rs/bevy_mmo_avatar) |
+| [`bevy_mmo_fx`](crates/bevy_mmo_fx) | Hierarchical effect prefabs, animated UVs, glass and emissive materials, and mesh, sprite and bone-attached particle emitters | [docs.rs](https://docs.rs/bevy_mmo_fx) |
+| [`bevy_mmo_ui`](crates/bevy_mmo_ui) | Atlas-backed Bevy UI, nine-slice widgets, separate alpha textures, animated skins, layout metadata and browser IME handling | [docs.rs](https://docs.rs/bevy_mmo_ui) |
+| [`bevy_mmo_audio`](crates/bevy_mmo_audio) | UnityWeb audio extraction, playback layers and scene music transitions | [docs.rs](https://docs.rs/bevy_mmo_audio) |
+| [`bevy_mmo_camera`](crates/bevy_mmo_camera) | Orbit and follow cameras, camera occlusion probes and view markers | [docs.rs](https://docs.rs/bevy_mmo_camera) |
+| [`bevy_mmo_nav`](crates/bevy_mmo_nav) | Walkable ground height and obstacle queries, detour caching and a pathfinding interface | [docs.rs](https://docs.rs/bevy_mmo_nav) |
+| [`bevy_mmo_net`](crates/bevy_mmo_net) | Binary WebSocket transport on desktop and the web, request tracking, native app setup and browser integration | [docs.rs](https://docs.rs/bevy_mmo_net) |
+| [`bevy_mmo_core`](crates/bevy_mmo_core) | ASTC 4×4 and BC7 texture loading, linear data textures, mip generation and keyframe curve sampling | [docs.rs](https://docs.rs/bevy_mmo_core) |
+
+## Getting started
+
+Add the crates you need to a Bevy 0.20 project. This command adds the terrain and rendering crates.
+
+```sh
+cargo add bevy_mmo_terrain@0.1 bevy_mmo_render@0.2
 ```
+
+For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match your separate WebGPU or WebGL2 build. The game launcher selects a build and an ASTC or BC7 texture pack using the device’s actual capabilities. Applications supply their own assets, layouts, protocol messages and gameplay rules.
 
 ## 中文说明
 
-本仓库是把魂三国客户端引擎中可公开的部分拆成独立 crate 发布：地表与植被、角色动作与
-换装、界面、粒子、音频、渲染、相机、导航与运行时。引擎侧只保留通用能力，贴图目录、
-动作表、外观清单和玩法数值都由调用方提供。
-
-引擎改动在本仓库提交，并发布到 crates.io。当前发布版使用 Bevy 0.20。
+这套扩展源于《将魂三国》客户端引擎，目前以 10 个独立 crate 发布到 crates.io，使用 Bevy 0.20。可按需接入分层地形、风动植被、水面倒影、骨骼动画与换装、粒子、图集 UI、音频、相机、导航和网络传输。上面的截图和视频均来自经典版卧龙村实机。
 
 ## License
 
-Licensed under either of
-
-- Apache License, Version 2.0
-- MIT license
-
-at your option.
+The source code is licensed under either [Apache License, Version 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
