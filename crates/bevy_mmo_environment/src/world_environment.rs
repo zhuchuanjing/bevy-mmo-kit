@@ -16,7 +16,8 @@ pub struct Frame {
     pub pole: Vec3,
     pub meridian: Vec3,
     pub moon_phase: f32,
-    pub weather: Vec3,
+    pub weather: Vec4,
+    pub ground: Vec2,
     pub game_seconds: f64,
 }
 

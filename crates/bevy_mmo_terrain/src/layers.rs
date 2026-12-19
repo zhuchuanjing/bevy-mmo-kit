@@ -27,6 +27,10 @@ pub struct LayeredTerrain {
     pub second: Handle<Image>,
     #[uniform(10)]
     pub offsets: [Vec4; 6],
+    /// 湿度、积雪覆盖和雨量。固定环境传零。
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    pub weather: Vec4,
 }
 
 impl Material for LayeredTerrain {
@@ -42,6 +46,8 @@ impl Material for LayeredTerrain {
         if let Some(fragment) = descriptor.fragment.as_mut() {
             fragment.shader_defs.push("TERRAIN_GROUPS".into());
             fragment.shader_defs.push("TERRAIN_OFFSETS".into());
+            #[cfg(feature = "ground-weather")]
+            fragment.shader_defs.push("TERRAIN_WEATHER".into());
         }
         Ok(())
     }

@@ -1,15 +1,15 @@
 # bevy_mmo_render
 
-Post processing, volumetric fog, SSAO, water reflection, world weather and offscreen capture.
+Post processing, volumetric fog, SSAO, water reflection and offscreen capture.
 
 Part of the `bevy-mmo-kit` workspace: the reusable Bevy extensions extracted from the
 client engine of *Jiang Hun Three Kingdoms* (将魂三国), a long-running 3D MMORPG.
 
 ## What is inside
 
-Modules include `environment` for validating and interpolating server snapshots,
-`world_environment` for the procedural sky and rain, and `sky_fog` for the scene's
-skybox and regional fog.
+World clocks, seasonal weather, celestial sky and ground precipitation live in
+[`bevy_mmo_environment`](https://crates.io/crates/bevy_mmo_environment).
+Reflection cameras share that crate's environment view marker.
 
 The crate keeps the engine side of the pipeline and leaves every game-specific rule
 to the caller: resource locations, action tables, appearance lists, and gameplay
@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.2.3"
+bevy_mmo_render = "0.3.0"
 ```
 
 ## Shader paths
@@ -39,15 +39,6 @@ bevy_mmo_render::shaders::configure(bevy_mmo_render::shaders::ShaderPaths {
     ..Default::default()
 });
 ```
-
-## Authoritative simulation on .NET
-
-The same crate archive includes the C# files under `managed/`. Compile them into
-the authoritative service. `WorldClock` samples a supplied clock anchor and
-rate, `WeatherPlan` selects seasonal weather from the supplied climate and seed,
-and `CelestialSky` evaluates the Sun, Moon and sidereal directions for the
-supplied time and site. The game supplies map IDs, persistence, time zone,
-weather weights and durations, snapshots, and notifications.
 
 ## License
 

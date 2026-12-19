@@ -29,12 +29,26 @@ pub struct Layers {
     pub cloud: f32,
     pub rain: f32,
     pub fog: f32,
+    pub snow: f32,
 }
 
 impl Layers {
-    pub fn value(self) -> Vec3 { Vec3::new(self.cloud, self.rain, self.fog) }
+    pub fn value(self) -> Vec4 { Vec4::new(self.cloud, self.rain, self.fog, self.snow) }
 
-    pub fn valid(self) -> bool { [self.cloud, self.rain, self.fog].iter().all(|v| (0. ..=1.).contains(v)) }
+    pub fn valid(self) -> bool { self.value().to_array().iter().all(|v| (0. ..=1.).contains(v)) }
+}
+
+/// 地表湿度和积雪覆盖，彼此独立，范围均为 0～1。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GroundWeather {
+    pub wetness: f32,
+    pub snow_cover: f32,
+}
+
+impl GroundWeather {
+    fn value(self) -> Vec2 { Vec2::new(self.wetness, self.snow_cover) }
+
+    fn valid(self) -> bool { self.value().to_array().iter().all(|v| (0. ..=1.).contains(v)) }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -44,10 +58,15 @@ pub struct Weather {
     pub next: i64,
     pub from: Layers,
     pub to: Layers,
+    pub ground_from: GroundWeather,
+    pub ground_to: GroundWeather,
 }
 
 impl Weather {
-    pub fn valid(self) -> bool { self.start < self.end && self.end < self.next && self.from.valid() && self.to.valid() }
+    pub fn valid(self) -> bool {
+        self.start < self.end && self.end < self.next && self.from.valid() && self.to.valid()
+            && self.ground_from.valid() && self.ground_to.valid()
+    }
 }
 
 /// 某张地图或副本实例的完整环境快照。字段含义与服务端约定一致，协议编码由游戏侧负责。
@@ -138,8 +157,8 @@ impl State {
         }
         self.last_notice = Some(key);
         let layers = notice.target;
-        info!("当地天气变化 地图 {} 实例 {} 版本 {} 阶段 {} 云 {:.2} 雨 {:.2} 雾 {:.2}",
-            notice.map, notice.instance, notice.revision, notice.start, layers.cloud, layers.rain, layers.fog);
+        info!("当地天气变化 地图 {} 实例 {} 版本 {} 阶段 {} 云 {:.2} 雨 {:.2} 雾 {:.2} 雪 {:.2}",
+            notice.map, notice.instance, notice.revision, notice.start, layers.cloud, layers.rain, layers.fog, layers.snow);
         Some(notice)
     }
 
@@ -160,6 +179,7 @@ impl State {
         let first = s.weather?;
         let weather = std::iter::once(&first).chain(&s.next_weather).take_while(|w| w.start as f64 <= now).last().unwrap_or(&first);
         let blend = ((now - weather.start as f64) / (weather.end - weather.start) as f64).clamp(0., 1.) as f32;
+        let ground_progress = ((now - weather.start as f64) / (weather.next - weather.start) as f64).clamp(0., 1.) as f32;
         let blend = blend * blend * (3. - 2. * blend);
         Some(Frame {
             sun: sky.sun.lerp(target.sun, t).normalize(),
@@ -168,6 +188,7 @@ impl State {
             meridian: sky.meridian.lerp(target.meridian, t).normalize(),
             moon_phase: (sky.moon_phase + ((target.moon_phase - sky.moon_phase + 0.5).rem_euclid(1.) - 0.5) * t).rem_euclid(1.),
             weather: weather.from.value().lerp(weather.to.value(), blend),
+            ground: weather.ground_from.value().lerp(weather.ground_to.value(), ground_progress),
             game_seconds: now,
         })
     }
@@ -195,6 +216,12 @@ pub struct StoredSkybox(pub Skybox);
 /// 当前环境帧。游戏每帧从自己的会话状态写入，引擎系统只读。
 #[derive(Resource, Default)]
 pub struct EnvironmentFrame(pub Option<Frame>);
+
+impl EnvironmentFrame {
+    pub fn ground_material(&self) -> Vec4 {
+        self.0.map_or(Vec4::ZERO, |frame| Vec4::new(frame.ground.x, frame.ground.y, frame.weather.y, 0.))
+    }
+}
 
 /// 区域雾当前值 `[红, 绿, 蓝, 起始距离, 结束距离]`，由游戏按地图和分区计算。
 #[derive(Resource)]
@@ -270,17 +297,18 @@ pub fn render(
         commands.spawn((Name::new("世界天空"), EnvironmentScenery, sky_mesh(&mut meshes, material)));
     }
     let rain = frame.weather.y;
-    if rain <= 0. {
+    let snow = frame.weather.w;
+    if rain <= 0. && snow <= 0. {
         for (entity, _) in &rain_entities { commands.entity(entity).despawn(); }
         return;
     }
     let volume = (camera.translation + Vec3::Y * 4.).extend(rain);
-    let motion = Vec4::new(time.elapsed_secs_f64().rem_euclid(336.) as f32, 0.24 + day * 0.76, 0., 0.);
+    let motion = Vec4::new(time.elapsed_secs_f64().rem_euclid(336.) as f32, 0.24 + day * 0.76, snow, 0.);
     if let Some((_, handle)) = rain_entities.iter().next() {
         if let Some(mut material) = rains.get_mut(&handle.0) { *material = EnvironmentRain { volume, motion }; }
     } else {
         let material = rains.add(EnvironmentRain { volume, motion });
-        commands.spawn((Name::new("地图降雨"), EnvironmentScenery, rain_mesh(&mut meshes, material)));
+        commands.spawn((Name::new("地图降水"), EnvironmentScenery, rain_mesh(&mut meshes, material)));
     }
 }
 
@@ -299,6 +327,29 @@ pub fn apply_fog(
 }
 
 #[test]
+fn snowy_ground_advances_for_the_entire_weather_phase() {
+    let mut state = State::default();
+    state.enter(1, Some(2));
+    let sky = Sky { sun: Vec3::Y, moon: Vec3::Z, pole: Vec3::X, meridian: Vec3::Z, moon_phase: 0.25 };
+    let snowfall = Layers { cloud: 0.8, rain: 0., fog: 0.2, snow: 0.75 };
+    let weather = Weather {
+        start: 100, end: 110, next: 200, from: snowfall, to: snowfall,
+        ground_from: GroundWeather { wetness: 0.2, snow_cover: 0.1 },
+        ground_to: GroundWeather { wetness: 0., snow_cover: 0.7 },
+    };
+    state.apply(Snapshot {
+        map: 1, instance: 2, revision: 1, sampled_ms: 0, game_seconds: 150., rate: 0.,
+        fixed_scene: false, sky: Some(sky), next_sky: Some(sky), next_sky_seconds: 150.,
+        weather: Some(weather), seed: 1, digest: String::new(), sent_ms: 0, next_weather: Vec::new(),
+    }).unwrap();
+    let frame = state.sample().unwrap();
+    assert_eq!(frame.weather.w, 0.75);
+    assert!(frame.ground.abs_diff_eq(Vec2::new(0.1, 0.4), 0.0001));
+    state.enter(3, Some(4));
+    assert_eq!(EnvironmentFrame(state.sample()).ground_material(), Vec4::ZERO);
+}
+
+#[test]
 fn leaving_weather_removes_rain_and_restores_both_skies() {
     let mut app = App::new();
     app.init_resource::<Assets<Mesh>>()
@@ -309,7 +360,7 @@ fn leaving_weather_removes_rain_and_restores_both_skies() {
         .insert_resource(FogBaseline([0.2, 0.3, 0.4, 10., 150.]))
         .insert_resource(EnvironmentFrame(Some(Frame {
             sun: Vec3::Y, moon: Vec3::Z, pole: Vec3::X, meridian: Vec3::Z,
-            moon_phase: 0.25, weather: Vec3::new(0.85, 0.72, 0.65), game_seconds: 0.,
+            moon_phase: 0.25, weather: Vec4::new(0.85, 0.72, 0.65, 0.), ground: Vec2::new(0.6, 0.), game_seconds: 0.,
         })))
         .add_systems(Update, (render, replace_skybox, apply_fog).chain());
     let world = app.world_mut();

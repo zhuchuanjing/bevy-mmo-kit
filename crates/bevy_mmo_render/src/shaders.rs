@@ -13,18 +13,12 @@ use std::sync::OnceLock;
 pub struct ShaderPaths {
     /// water 着色器。
     pub water: &'static str,
-    /// environment_sky 着色器。
-    pub environment_sky: &'static str,
-    /// environment_rain 着色器。
-    pub environment_rain: &'static str,
 }
 
 impl Default for ShaderPaths {
     fn default() -> Self {
         Self {
             water: "shaders/water.wesl",
-            environment_sky: "shaders/environment_sky.wesl",
-            environment_rain: "shaders/environment_rain.wesl",
         }
     }
 }
@@ -33,8 +27,6 @@ static PATHS: OnceLock<ShaderPaths> = OnceLock::new();
 
 const EMBEDDED: ShaderPaths = ShaderPaths {
     water: "embedded://bevy_mmo_render/shaders/water.wesl",
-    environment_sky: "embedded://bevy_mmo_render/shaders/environment_sky.wesl",
-    environment_rain: "embedded://bevy_mmo_render/shaders/environment_rain.wesl",
 };
 
 /// 登记着色器路径。必须在创建材质前调用；重复调用以第一次为准。
@@ -55,11 +47,7 @@ pub fn embedded_sources() -> Vec<(&'static str, &'static str)> {
 }
 
 fn sources(paths: ShaderPaths) -> Vec<(&'static str, &'static str)> {
-    vec![
-        (paths.water, include_str!("../shaders/water.wesl")),
-        (paths.environment_sky, include_str!("../shaders/environment_sky.wesl")),
-        (paths.environment_rain, include_str!("../shaders/environment_rain.wesl")),
-    ]
+    vec![(paths.water, include_str!("../shaders/water.wesl"))]
 }
 
 /// 把内置着色器注册成嵌入式资源。加进应用插件组即可。
@@ -77,7 +65,7 @@ impl bevy::prelude::Plugin for ShaderPlugin {
 }
 
 #[test]
-fn environment_shaders_are_readable_from_the_embedded_source() {
+fn water_shader_is_readable_from_the_embedded_source() {
     use bevy::{asset::{AssetPlugin, AssetServer}, prelude::*, tasks::block_on};
     use std::path::Path;
 

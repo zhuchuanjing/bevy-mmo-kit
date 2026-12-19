@@ -2,7 +2,7 @@
 //!
 //! 贴图目录、区域、河床来源和贴图加载通道由游戏侧适配，引擎不读任何游戏的资源目录，
 //! 也不认识游戏的地图、角色或画质类型。装配与每帧同步都是普通函数，游戏侧用自己的系统包一层。
-use crate::environment::EnvironmentView;
+use bevy_mmo_environment::environment::EnvironmentView;
 use bevy::{
     asset::RenderAssetUsages,
     ecs::query::QueryFilter,

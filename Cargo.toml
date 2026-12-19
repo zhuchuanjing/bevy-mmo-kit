@@ -11,5 +11,6 @@ members = [
   "crates/bevy_mmo_camera",
   "crates/bevy_mmo_nav",
   "crates/bevy_mmo_render",
+  "crates/bevy_mmo_environment",
   "crates/bevy_mmo_net",
 ]

@@ -1,4 +1,4 @@
-//! Post processing, volumetric fog, SSAO, water reflection, world weather and offscreen capture.
+//! Post processing, volumetric fog, SSAO, water reflection and offscreen capture.
 //!
 //! 本 crate 是将魂三国客户端引擎的可公开部分，独立于游戏玩法与美术资源。
 
@@ -6,16 +6,12 @@ pub mod post;
 pub mod post_fog;
 pub mod post_ssao;
 pub mod water;
-pub mod environment;
-pub mod world_environment;
 #[cfg(target_os = "macos")]
 pub mod mac_render_qos;
 pub mod benchmark;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capture;
 pub use bevy_mmo_camera::view;
-pub mod area_fog;
-pub mod sky_fog;
 pub mod shaders;
 pub mod batch;
 

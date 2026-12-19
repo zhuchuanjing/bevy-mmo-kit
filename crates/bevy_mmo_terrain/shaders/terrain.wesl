@@ -4,6 +4,10 @@
 import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights},shadows::fetch_directional_shadow};
+@if(TERRAIN_WEATHER) import bevy_mmo_environment::shaders::ground_weather::ground_surface;
+@if(TERRAIN_WEATHER) import bevy_pbr::render::mesh_view_bindings::globals;
+@if(TERRAIN_WEATHER)
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> ground_weather: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var layers: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var tile_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var weights: texture_2d_array<f32>;
@@ -170,7 +174,7 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     // 透视掠角和色差边缘会放大高度导数，限制坡度，远处淡出。
     let slope=delta*(detail_fade*inverseSqrt(1.+dot(delta,delta)*4.));
     let grain=vec3<f32>(micro_slope.x,0.,micro_slope.y);
-    let detail=normalize(n-slope-(grain-n*dot(n,grain))*0.65);
+    var detail=normalize(n-slope-(grain-n*dot(n,grain))*0.65);
     // 保持原烘焙亮度，细节层以中灰为基准调制颗粒，阴面也保留石屑和土粒。
     color*=clamp(1.+(occlusion-1.+0.115*detail_fade)*2.1,0.80,1.19);
     // 暗缝保留青苔，石面只在掠射角接收较亮的天光。
@@ -179,6 +183,16 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     // 石面反射偏暖的环境光，砖缝和潮湿泥土保留原有暗部。
     let dry=detail_fade*slab;
     color*=vec3<f32>(1.)+dry*vec3<f32>(0.12,0.065,-0.02);
+    @if(TERRAIN_WEATHER) {
+        var film=0.;
+        if max(ground_weather.x,ground_weather.y)>0. {
+            let exposed=ground_surface(color,detail,roughness,world,n.y,stone,dist,ground_weather.xyz,globals.time);
+            color=exposed.color;
+            detail=exposed.normal;
+            roughness=exposed.roughness;
+            film=exposed.film;
+        }
+    }
     var specular=0.;
     var shade=vec3<f32>(contact);
     if lights.n_directional_lights>0u {
@@ -204,6 +218,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
             let grazing=1.-saturate(dot(facing,detail));
             let reflected=slab*grazing*grazing*(1.-roughness)*0.065;
             specular=(shadow*max(dot(detail,sun),0.)*lobe*0.055+reflected*contact)*detail_fade;
+            @if(TERRAIN_WEATHER) {
+                let fresnel=0.02+0.98*pow(grazing,5.);
+                specular+=film*detail_fade*(contact*fresnel*0.20+0.14*shadow*max(dot(detail,sun),0.)*lobe);
+            }
         }
         shade*=mix(skylight*(1.+0.32*bump),sunlight,shadow);
     }

@@ -44,6 +44,9 @@ pub struct TerrainMaterial {
     micro: Handle<Image>,
     #[uniform(9)]
     scales_y: [Vec4; 3],
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    weather: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -64,6 +67,8 @@ impl Material for TerrainMaterial {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            #[cfg(feature = "ground-weather")]
+            fragment.shader_defs.push("TERRAIN_WEATHER".into());
             if key.bind_group_data.extra_layers {
                 fragment.shader_defs.push("TERRAIN_EXTRA_LAYERS".into());
             }
@@ -171,6 +176,25 @@ impl TerrainMaterial {
             player: ground.player,
             micro: ground.micro,
             scales_y: [Vec4::from_slice(&sy[0..4]), Vec4::from_slice(&sy[4..8]), Vec4::from_slice(&sy[8..])],
+            #[cfg(feature = "ground-weather")]
+            weather: Vec4::ZERO,
+        }
+    }
+}
+
+/// 接收环境帧的地表湿度、积雪与降雨。固定环境传零。
+#[cfg(feature = "ground-weather")]
+pub fn ground_weather(mats: &mut Assets<TerrainMaterial>, extended: &mut Assets<ExtendedTerrain>, weather: Vec4) {
+    let changed = |previous: Vec4| (previous - weather).abs().max_element() >= 0.001
+        || (weather == Vec4::ZERO && previous != Vec4::ZERO);
+    if mats.iter().any(|(_, material)| changed(material.weather)) {
+        for (_, material) in mats.iter_mut() {
+            material.weather = weather;
+        }
+    }
+    if extended.iter().any(|(_, material)| changed(material.base.weather)) {
+        for (_, material) in extended.iter_mut() {
+            material.base.weather = weather;
         }
     }
 }

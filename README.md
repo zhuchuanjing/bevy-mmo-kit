@@ -1,6 +1,6 @@
 # bevy-mmo-kit
 
-Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D game clients, extracted from the engine of **Jiang Hun Three Kingdoms** (将魂三国), a long-running 3D MMORPG. The ten Rust crates cover scene rendering, character animation, UI, audio, navigation and client networking.
+Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from the engine of **Jiang Hun Three Kingdoms** (将魂三国), a long-running 3D MMORPG. The crates cover world environment, scene rendering, character animation, UI, audio, navigation and client networking.
 
 ![Wolong Village in game, with riverside vegetation, layered terrain and water reflections](https://github.com/user-attachments/assets/1415fa81-cdba-4bee-ad6f-a166ea55f083)
 
@@ -23,7 +23,8 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 | Crate | Capabilities | API docs |
 | --- | --- | --- |
 | [`bevy_mmo_terrain`](crates/bevy_mmo_terrain) | Chunked heightfields with up to 12 terrain layers, baked lightmaps, scenery batching, wind-driven vegetation, model support surfaces and animated gates | [docs.rs](https://docs.rs/bevy_mmo_terrain) |
-| [`bevy_mmo_render`](crates/bevy_mmo_render) | Water with planar reflections, volumetric fog, sky and rain rendering, .NET weather and celestial sampling, and native offscreen capture | [docs.rs](https://docs.rs/bevy_mmo_render) |
+| [`bevy_mmo_render`](crates/bevy_mmo_render) | Water with planar reflections, volumetric fog, post processing and native offscreen capture | [docs.rs](https://docs.rs/bevy_mmo_render) |
+| [`bevy_mmo_environment`](crates/bevy_mmo_environment) | World clock, seasonal weather, Sun, Moon and stars, skyboxes, rain and snow, wet ground and snow cover | [docs.rs](https://docs.rs/bevy_mmo_environment) |
 | [`bevy_mmo_avatar`](crates/bevy_mmo_avatar) | Skeletal skinning, pose sampling and blending, avatar assembly and attachments, toon shading, outlines and in-UI model previews | [docs.rs](https://docs.rs/bevy_mmo_avatar) |
 | [`bevy_mmo_fx`](crates/bevy_mmo_fx) | Hierarchical effect prefabs, animated UVs, glass and emissive materials, and mesh, sprite and bone-attached particle emitters | [docs.rs](https://docs.rs/bevy_mmo_fx) |
 | [`bevy_mmo_ui`](crates/bevy_mmo_ui) | Atlas-backed Bevy UI, nine-slice widgets, separate alpha textures, animated skins, layout metadata and browser IME handling | [docs.rs](https://docs.rs/bevy_mmo_ui) |
@@ -38,7 +39,7 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 Add the crates you need to a Bevy 0.20 project. This command adds the terrain and rendering crates.
 
 ```sh
-cargo add bevy_mmo_terrain@0.1 bevy_mmo_render@0.2
+cargo add bevy_mmo_terrain@0.1 bevy_mmo_render@0.3
 ```
 
 For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match your separate WebGPU or WebGL2 build. The game launcher selects a build and an ASTC or BC7 texture pack using the device’s actual capabilities. Applications supply their own assets, layouts, protocol messages and gameplay rules.
