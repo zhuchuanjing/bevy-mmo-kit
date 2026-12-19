@@ -90,7 +90,16 @@ fn flip_uv(value:vec2<f32>)->vec2<f32>{
 
 @if(BED_HEIGHT_FIELD)
 fn terrain_sample(cell: vec2<i32>) -> f32 {
-    return bitcast<f32>(pack4x8unorm(textureLoad(bed_tex,cell,0)));
+    let texel = textureLoad(bed_tex, cell, 0);
+    // GLES 3.0 没有 packUnorm4x8，按河床高度图原有的小端字节顺序还原高度。
+    @if(WEBGL2) {
+        let bytes = vec4<u32>(texel * 255.0 + 0.5);
+        let bits = bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);
+        return bitcast<f32>(bits);
+    }
+    @else {
+        return bitcast<f32>(pack4x8unorm(texel));
+    }
 }
 
 @if(BED_HEIGHT_FIELD)
