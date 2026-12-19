@@ -1,6 +1,6 @@
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::{view_transmission_texture,linear_sampler}
+    mesh_view_bindings::{view_transmission_texture,view_transmission_sampler}
 };
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var image: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var repeat_sampler: sampler;
@@ -24,7 +24,7 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let normal = textureSample(bump, repeat_sampler, original_uv(mesh.uv, bump_st)).rg * 2. - vec2<f32>(1.);
     let delta = normal * vec2<f32>(1., -1.) * (adjustment.z * opacity * mesh.position.w);
     let screen = (mesh.position.xy + delta) / vec2<f32>(textureDimensions(view_transmission_texture));
-    let background = textureSampleLevel(view_transmission_texture, linear_sampler, screen, 0.).rgb;
+    let background = textureSampleLevel(view_transmission_texture, view_transmission_sampler, screen, 0.).rgb;
     let source = pow(max(texel, vec3<f32>(0.)), vec3<f32>(1./2.2));
     let tint = (source * adjustment.x + (source - vec3<f32>(.5)) * adjustment.y) * mesh.color.rgb;
     let result = pow(max(background, vec3<f32>(0.)), vec3<f32>(1./2.2)) + tint * opacity;

@@ -5,7 +5,7 @@
 import bevy_pbr::{
     render::{
         forward_io::{Vertex,VertexOutput,decompress_vertex},
-        mesh_view_bindings::{view,globals,lights,view_transmission_texture,linear_sampler},
+        mesh_view_bindings::{view,globals,lights,view_transmission_texture,view_transmission_sampler},
         view_transformations::position_world_to_clip,
         shadows::fetch_directional_shadow
     }
@@ -81,7 +81,7 @@ fn transmitted(pixel:vec4<f32>,offset:vec2<f32>)->vec3<f32>{
     let uv=select(q,pixel.xy,prepass_depth(vec4<f32>(q,0.,0.),0u)>pixel.z)/size;
 @else
     let uv=q/size;
-    return textureSampleLevel(view_transmission_texture,linear_sampler,uv,0.).rgb;
+    return textureSampleLevel(view_transmission_texture,view_transmission_sampler,uv,0.).rgb;
 }
 
 fn flip_uv(value:vec2<f32>)->vec2<f32>{
