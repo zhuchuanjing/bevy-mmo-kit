@@ -1,10 +1,10 @@
 //! 界面布局辅助：局部坐标矩形、绝对定位节点、命名控件与输入状态查询。
 use bevy::{
-    input_focus::InputFocus,
+    input_focus::{AcquireFocus, FocusCause, InputFocus},
     picking::hover::Hovered,
     prelude::*,
     text::LineHeight,
-    ui::Pressed,
+    ui::{InteractionDisabled, Pressed},
     ui_widgets::{Button, TextInput},
 };
 use serde::Deserialize;
@@ -36,6 +36,49 @@ pub fn at([x, y, w, h]: Box2d) -> Node {
 /// 焦点是否落在文本输入框里。
 pub fn typing(focus: &InputFocus, fields: &Query<(), With<TextInput>>) -> bool {
     focus.get().is_some_and(|id| fields.contains(id))
+}
+
+/// 在 Bevy 0.20 中让点按文字输入框获得焦点，同时保留原有键盘导航顺序。
+pub struct TextInputFocusPlugin;
+
+impl Plugin for TextInputFocusPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(acquire_text_input_focus);
+    }
+}
+
+fn acquire_text_input_focus(
+    mut request: On<AcquireFocus>,
+    fields: Query<(), (With<TextInput>, Without<InteractionDisabled>)>,
+    mut focus: ResMut<InputFocus>,
+) {
+    let entity = request.focused_entity;
+    if fields.contains(entity) {
+        request.propagate(false);
+        if focus.get() != Some(entity) {
+            focus.set(entity, FocusCause::Navigated);
+        }
+    }
+}
+
+#[test]
+fn pointer_focus_moves_between_text_input_and_background() {
+    use bevy::{input_focus::InputFocusPlugin, window::Window};
+
+    let mut app = App::new();
+    app.add_plugins((InputFocusPlugin, TextInputFocusPlugin));
+    let world = app.world_mut();
+    let window = world.spawn(Window::default()).id();
+    let text = world.spawn(TextInput).id();
+    let background = world.spawn(ChildOf(window)).id();
+    let disabled = world.spawn((TextInput, InteractionDisabled, ChildOf(window))).id();
+
+    world.trigger(AcquireFocus { focused_entity: text, window });
+    assert_eq!(world.resource::<InputFocus>().get(), Some(text));
+    world.trigger(AcquireFocus { focused_entity: background, window });
+    assert_eq!(world.resource::<InputFocus>().get(), None);
+    world.trigger(AcquireFocus { focused_entity: disabled, window });
+    assert_eq!(world.resource::<InputFocus>().get(), None);
 }
 
 /// 没有按钮被悬停或按下时，鼠标归场景镜头使用。
