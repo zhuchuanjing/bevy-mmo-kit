@@ -6,6 +6,14 @@ Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from t
 
 *Wolong Village (卧龙村) in the Bevy client of Jiang Hun Three Kingdoms Classic.*
 
+## Weather showcase
+
+![Snow in Wolong Village, with white drifts on the stone road and snow caught on branches](docs/images/weather/wolong-snow.png)
+
+Snow collects on the road, branches, and roofs in different patterns. The ground stays wet or snowy after precipitation ends, and players joining the same map see the same accumulation.
+
+[Read how we implemented weather and snow](docs/weather-and-snow.md) · [Clear-weather comparison](docs/images/weather/wolong-clear.png) · [Snow on branches and eaves](docs/images/weather/wolong-snow-roof.png)
+
 ## Gameplay showcase
 
 **22 seconds of in-game footage** showing the follow camera, character animation and live changes to outfits and weapons.
@@ -46,7 +54,7 @@ For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match 
 
 ## 中文说明
 
-这套扩展源于《将魂三国》客户端引擎，目前以 10 个独立 crate 发布到 crates.io，使用 Bevy 0.20。可按需接入分层地形、风动植被、水面倒影、骨骼动画与换装、粒子、图集 UI、音频、相机、导航和网络传输。上面的截图和视频均来自经典版卧龙村实机。
+这套扩展源于《将魂三国》客户端引擎，由 11 个发布到 crates.io 的独立 crate 组成，使用 Bevy 0.20。上面的截图和视频均来自经典版卧龙村实机。[天气与积雪实现](docs/weather-and-snow.md)附有晴雪同机位对照和屋檐近景，介绍服务端如何同步积雪，以及着色器如何让石板路、枝叶和屋面形成不同的雪层。
 
 ## License
 
