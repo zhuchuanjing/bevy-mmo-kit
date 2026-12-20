@@ -1,0 +1,153 @@
+diff --git a/crates/bevy_mmo_render/src/water.rs b/crates/bevy_mmo_render/src/water.rs
+index 0621d6f..d861543 100644
+--- a/crates/bevy_mmo_render/src/water.rs
++++ b/crates/bevy_mmo_render/src/water.rs
+@@ -425,7 +425,30 @@ pub fn prepare(
+ #[derive(Resource, Default)]
+ pub struct State {
+     last_step: f32,
+-    previous_size: UVec2,
++    previous_view: Option<ReflectionView>,
++}
++
++// Bevy 的变更标记也会在重复写入相同值时触发。回读属于实际视角，
++// 只要相机、投影或输出像素发生变化就必须重新等待遮挡证据。
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct ReflectionView {
++    eye: Transform,
++    lens: Vec4,
++    clip: Vec4,
++    size: UVec2,
++    enabled: bool,
++}
++
++impl ReflectionView {
++    fn new(view: &SyncView, projection: &PerspectiveProjection) -> Self {
++        Self {
++            eye: *view.eye,
++            lens: Vec4::new(projection.fov, projection.aspect_ratio, projection.near, projection.far),
++            clip: projection.near_clip_plane,
++            size: view.size,
++            enabled: view.enabled,
++        }
++    }
+ }
+ 
+ /// 每帧同步用到的输入。
+@@ -461,10 +484,11 @@ pub fn sync<F: QueryFilter>(
+     let size = mirror_size(view.size);
+     let (eye, lens) = (view.eye, view.lens);
+     let now = view.time.elapsed_secs();
+-    let view_changed = view.changed || view.settings_changed || state.previous_size != size;
+-    state.previous_size = size;
++    let Projection::Perspective(projection) = lens else { panic!("水面反射需要透视主摄像机") };
++    let current = ReflectionView::new(&view, projection);
++    let moved = state.previous_view.replace(current) != Some(current);
++    let view_changed = view.changed || view.settings_changed || moved;
+     let visible = view_changed.then(|| {
+-        let Projection::Perspective(projection) = lens else { panic!("水面反射需要透视主摄像机") };
+         let frustum = projection.compute_frustum(&GlobalTransform::from(*eye));
+         (projection, frustum, view.enabled)
+     });
+@@ -475,9 +499,12 @@ pub fn sync<F: QueryFilter>(
+                 water.params[10].z = if *enabled { 1. } else { 0. };
+             }
+             let visible = *enabled && mirror.visible(frustum, eye.translation, view.field.as_ref());
++            let refresh = moved || visible != mirror.in_view;
++            if refresh {
++                mirror.view_start = view.frame;
++            }
+             mirror.in_view = visible;
+-            mirror.view_start = view.frame;
+-            if visible {
++            if visible && refresh {
+                 if mirror.size != size {
+                     let new_target = mirror_image(images, size);
+                     waters.get_mut(&mirror.water).unwrap().reflection = new_target.clone();
+@@ -520,6 +547,86 @@ mod tests {
+         HeightField { heights, grid: [SIDE; 2], min: Vec2::ZERO, step: Vec2::splat(900. / 512.) }
+     }
+ 
++    #[test]
++    fn stationary_reflection_sleeps_and_camera_motion_resumes_immediately() {
++        #[derive(Resource)]
++        struct Step(u32, f32, WaterSamples);
++
++        let mut app = App::new();
++        app.init_resource::<State>()
++            .insert_resource(Step(10, 0., WaterSamples(vec![0, 0])))
++            .add_systems(Update, |mut state: ResMut<State>, step: Res<Step>,
++                mut mirrors: Query<(&mut Mirror, &mut Camera, &mut RenderTarget, &mut Projection, &mut Transform), With<Mirror>>| {
++                sync(&mut state, &mut mirrors, &mut Assets::default(), &mut Assets::default(), Some(&step.2),
++                    SyncView {
++                        eye: &Transform::from_xyz(step.1, 1., 0.),
++                        lens: &Projection::Perspective(default()),
++                        size: UVec2::new(1280, 720),
++                        changed: true,
++                        settings_changed: false,
++                        enabled: true,
++                        field: None,
++                        wader: None,
++                        time: &Time::default(),
++                        frame: step.0,
++                    });
++            });
++        let entity = app.world_mut().spawn((
++            Mirror {
++                plane: Vec4::Y, curved: false,
++                triangles: vec![[Vec3::new(-1., 0., -6.), Vec3::new(0., 0., -4.), Vec3::new(1., 0., -6.)]],
++                wave: 0., size: UVec2::new(640, 360), water: Handle::default(), slot: 0, in_view: false, view_start: 0,
++            },
++            Camera::default(), RenderTarget::default(), Projection::Perspective(default()), Transform::IDENTITY,
++        )).id();
++        for (frame, x, covered, exposed, expected) in [
++            (10, 0., 0, 0, true),
++            (32, 0., 30, 0, false),
++            (33, 0.01, 31, 0, true),
++            (55, 0.01, 53, 0, false),
++            (56, 0.01, 54, 54, true),
++            (85, 0.01, 83, 54, true),
++        ] {
++            app.insert_resource(Step(frame, x, WaterSamples(vec![covered, exposed])));
++            app.update();
++            assert_eq!(app.world().get::<Camera>(entity).unwrap().is_active, expected, "帧 {frame}");
++        }
++    }
++
++    #[test]
++    fn repeated_change_flags_do_not_move_the_water_view() {
++        let time = Time::default();
++        let projection = PerspectiveProjection::default();
++        let lens = Projection::Perspective(projection.clone());
++        let eye = Transform::from_xyz(10., 8., 0.);
++        let mut view = SyncView {
++            eye: &eye, lens: &lens, size: UVec2::new(1280, 720), changed: false, settings_changed: false,
++            enabled: true, field: None, wader: None, time: &time, frame: 12,
++        };
++        let original = ReflectionView::new(&view, &projection);
++        view.changed = true;
++        view.settings_changed = true;
++        view.frame = 24;
++        assert_eq!(original, ReflectionView::new(&view, &projection));
++        // 即使两种尺寸向上取整后的反射目标相同，也不能复用主视图的遮挡。
++        view.size.x -= 1;
++        assert_ne!(original, ReflectionView::new(&view, &projection));
++        view.size.x += 1;
++        view.enabled = false;
++        assert_ne!(original, ReflectionView::new(&view, &projection));
++        view.enabled = true;
++        for lens in [
++            PerspectiveProjection { far: projection.far + 1., ..projection.clone() },
++            PerspectiveProjection { fov: projection.fov + 0.001, ..projection.clone() },
++            PerspectiveProjection { near_clip_plane: Vec4::Y, ..projection.clone() },
++        ] {
++            assert_ne!(original, ReflectionView::new(&view, &lens));
++        }
++        let moved = Transform::from_xyz(10.00001, 8., 0.);
++        view.eye = &moved;
++        assert_ne!(original, ReflectionView::new(&view, &projection));
++    }
++
+     #[test]
+     fn river_bed_preserves_signed_height_and_x_major_order() {
+         let grid = [-2., 0.125, 7.3090825, 18.03644, 0., -0.01];
