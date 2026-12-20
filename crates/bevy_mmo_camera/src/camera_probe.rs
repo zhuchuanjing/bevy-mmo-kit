@@ -2,8 +2,7 @@
 //!
 //! 碰撞层与角色行走的墙面、支撑面相互独立。地图的三角面、胶囊体和门板网格由游戏侧读取后交给这里，
 //! 地形高度场和机关当前姿态通过 `HeightGrid` 与闭包传入，引擎不持有任何游戏的地图或机关类型。
-use bevy::prelude::*;
-use std::collections::HashMap;
+use bevy::{platform::collections::HashMap, prelude::*};
 
 /// 探针需要的地形高度场：规则网格，索引为 x * grid[1] + y，世界坐标 z 取反。
 pub struct HeightGrid<'a> {
@@ -16,9 +15,23 @@ pub struct HeightGrid<'a> {
 
 #[derive(Resource, Default)]
 pub struct Occluders {
-    cells: HashMap<IVec2, Vec<[Vec3; 3]>>,
+    cells: HashMap<IVec2, Vec<Face>>,
     capsules: Vec<(Vec3, Vec3, f32)>,
     moving: Vec<CameraGate>,
+}
+
+// 静态面在装载时就算好两条边，仍只占三个向量。动态面按当前姿态计算。
+#[derive(Clone, Copy)]
+struct Face {
+    a: Vec3,
+    v: Vec3,
+    w: Vec3,
+}
+
+impl Face {
+    fn new([a, b, c]: [Vec3; 3]) -> Self {
+        Self { a, v: b - a, w: c - a }
+    }
 }
 
 struct CameraGate {
@@ -36,7 +49,7 @@ impl CameraGate {
         let radius = self.radius * pose.scale.abs().max_element();
         if (to - ray.dir * along).length_squared() > radius * radius { return; }
         for &tri in &self.triangles {
-            ray.triangle(tri.map(|point| pose.transform_point(point)));
+            ray.triangle(Face::new(tri.map(|point| pose.transform_point(point))));
         }
     }
 }
@@ -58,11 +71,12 @@ impl Occluders {
         for _ in 0..count {
             let tri = std::array::from_fn(|_| point(&mut floats));
             let [a, b, c] = tri.map(Self::cell);
+            let face = Face::new(tri);
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
             for x in min.x..=max.x {
                 for y in min.y..=max.y {
-                    scene.cells.entry(IVec2::new(x, y)).or_default().push(tri);
+                    scene.cells.entry(IVec2::new(x, y)).or_default().push(face);
                 }
             }
         }
@@ -99,9 +113,9 @@ impl Occluders {
             let max = Self::cell(origin).max(Self::cell(end));
             for x in min.x..=max.x {
                 for y in min.y..=max.y {
-                    if let Some(tris) = self.cells.get(&IVec2::new(x, y)) {
-                        for &tri in tris {
-                            ray.triangle(tri);
+                    if let Some(faces) = self.cells.get(&IVec2::new(x, y)) {
+                        for &face in faces {
+                            ray.triangle(face);
                         }
                     }
                 }
@@ -136,9 +150,7 @@ impl CameraRay {
         Self { origin, dir: ray.normalize(), depth: ray.length(), normal: Vec3::ZERO }
     }
 
-    fn triangle(&mut self, [a, b, c]: [Vec3; 3]) {
-        let v = b - a;
-        let w = c - a;
+    fn triangle(&mut self, Face { a, v, w }: Face) {
         let h = self.dir.cross(w);
         let det = v.dot(h);
         if det <= 1e-6 { return; }
@@ -194,14 +206,25 @@ impl CameraRay {
         let unit = grid.unit;
         let cell = |p: Vec3| ((Vec2::new(p.x, -p.z) - grid.origin) / unit).floor().as_uvec2().min(UVec2::new((nx - 2) as u32, (nz - 2) as u32));
         let a = cell(self.origin);
-        let b = cell(self.origin + self.dir * self.depth);
+        let end = self.origin + self.dir * self.depth;
+        let b = cell(end);
+        // 地形两个三角面都在四个顶点的高度范围内。留足浮点误差，擦边仍走原来的相交判定。
+        let padding = 32. * f32::EPSILON * (1. + self.origin.y.abs() + self.depth);
+        let low = self.origin.y.min(end.y) - padding;
+        let high = self.origin.y.max(end.y) + padding;
         let at = |x: u32, y: u32| Vec3::new(grid.origin.x + x as f32 * unit.x, grid.heights[x as usize * nz + y as usize], -grid.origin.y - y as f32 * unit.y);
         for x in a.x.min(b.x)..=a.x.max(b.x) {
             for y in a.y.min(b.y)..=a.y.max(b.y) {
+                let base = at(x, y);
                 let right = at(x + 1, y);
                 let up = at(x, y + 1);
-                self.triangle([at(x, y), right, up]);
-                self.triangle([at(x + 1, y + 1), up, right]);
+                let corner = at(x + 1, y + 1);
+                let heights = Vec4::new(base.y, right.y, up.y, corner.y);
+                if heights.max_element() < low || heights.min_element() > high {
+                    continue;
+                }
+                self.triangle(Face::new([base, right, up]));
+                self.triangle(Face::new([corner, up, right]));
             }
         }
     }
@@ -222,18 +245,21 @@ mod tests {
         let grid = HeightGrid { heights: &heights, grid: [64, 64], origin: Vec2::ZERO, unit: Vec2::ONE };
         let origin = Vec3::new(10., 800., -10.);
         let target = origin + 8. * Vec3::Z;
-        let mut solids = Occluders::default();
         let tri = |z, top| [
             origin + Vec3::new(-1., -1., z),
             origin + Vec3::new(0., top, z),
             origin + Vec3::new(1., -1., z),
         ];
-        let faces = solids.cells.entry(Occluders::cell(origin)).or_default();
-        faces.push(tri(3., -0.09));
+        let mut raw = [1u32, 0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        let bytes = |face: [Vec3; 3]| face.into_iter().flat_map(|v| v.to_array()).flat_map(f32::to_le_bytes);
+        raw.extend(bytes(tri(3., -0.09)));
+        let solids = Occluders::read(&raw);
         // 中心线畅通时，下探射线命中矮墙，沿墙面法线退 0.3 米。
         let lower = solids.eye(origin, target, &grid, |_| None).unwrap();
         assert!(lower.abs_diff_eq(origin + Vec3::new(0., -0.1125, 2.7), 0.0001));
-        solids.cells.get_mut(&Occluders::cell(origin)).unwrap().push(tri(6., 1.));
+        raw[0] = 2;
+        raw.extend(bytes(tri(6., 1.)));
+        let solids = Occluders::read(&raw);
         let center = solids.eye(origin, target, &grid, |_| None).unwrap();
         assert!(center.abs_diff_eq(origin + 5.7 * Vec3::Z, 0.0001));
         assert!(solids.eye(target, origin, &grid, |_| None).is_none());
@@ -269,6 +295,41 @@ mod tests {
         assert!(solids.eye(origin + Vec3::Y * 2., origin + Vec3::Y * 2. + Vec3::X * 6., &grid, |_| None).is_none());
         let floor = solids.eye(Vec3::new(8.3, 1., -8.5), Vec3::new(8.3, -3., -8.5), &grid, |_| None).unwrap();
         assert!(floor.abs_diff_eq(Vec3::new(8.3, 0.3, -8.5), 0.0001), "地面停点 {floor}");
+    }
+
+    #[test]
+    fn terrain_matches_all_faces_on_edges_and_slopes() {
+        // 非正方形网格、负坐标和不同轴步长。穷举所有面，不做格子或高度剔除。
+        let heights = [0., 1., 0., 2., 0., 1., -1., 0., 1., 2., -1., 0.];
+        let grid = HeightGrid {
+            heights: &heights,
+            grid: [4, 3],
+            origin: Vec2::new(-2., -1.),
+            unit: Vec2::new(0.5, 1.5),
+        };
+        let at = |x: usize, z: usize| {
+            Vec3::new(-2. + x as f32 * 0.5, heights[x * 3 + z], 1. - z as f32 * 1.5)
+        };
+        for (origin, end) in [
+            (Vec3::new(-1.75, 3., 0.25), Vec3::new(-1.75, 1.5, 0.25)),
+            (Vec3::new(-1.99, 0.5, 0.99), Vec3::new(-0.51, 0.5, -1.99)),
+            (Vec3::new(-0.51, 3., -1.99), Vec3::new(-1.99, -2., 0.99)),
+            (Vec3::new(-2., 2.001, 1.), Vec3::new(-0.5, 2.001, -2.)),
+            (Vec3::new(-2., -2., 1.), Vec3::new(-0.5, -1.001, -2.)),
+        ] {
+            let mut expected = CameraRay::new(origin, end);
+            for x in 0..3 {
+                for z in 0..2 {
+                    let right = at(x + 1, z);
+                    let up = at(x, z + 1);
+                    expected.triangle(Face::new([at(x, z), right, up]));
+                    expected.triangle(Face::new([at(x + 1, z + 1), up, right]));
+                }
+            }
+            let mut ray = CameraRay::new(origin, end);
+            ray.terrain(&grid);
+            assert_eq!((ray.depth, ray.normal), (expected.depth, expected.normal));
+        }
     }
 
     #[test]

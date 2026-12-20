@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_camera = "0.1.0"
+bevy_mmo_camera = "0.1.1"
 ```
 
 ## License
