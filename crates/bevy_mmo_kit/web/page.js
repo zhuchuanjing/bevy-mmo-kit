@@ -920,10 +920,12 @@ void main() {
             }
         }
         showPhase("探测图形后端与读取资源清单");
-        const [backend, index] = await Promise.all([
-            detectBackend(storageKey),
-            fetchFile(versioned(manifestPath)).then(response=>response.json())
-        ]);
+        const probe = detectBackend(storageKey);
+        const readManifest = path => fetchFile(versioned(path)).then(response => response.json());
+        const selectedManifest = typeof manifestPath === "function"
+            ? probe.then(backend => backend.backend ? readManifest(manifestPath(backend)) : undefined)
+            : readManifest(manifestPath);
+        const [backend, index] = await Promise.all([probe, selectedManifest]);
         backendNote = backend.backend
             ? backend.backend + " · " + backend.textures + " 贴图" + (backend.forced ? "（按指定）" : "") +
                 (backend.reason ? "（" + backend.reason + "）" : "")
