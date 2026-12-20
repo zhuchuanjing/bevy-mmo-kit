@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["compat/crates/bevy_text", "compat/crates/bevy_ui_widgets", "compat/crates/cpal", "compat/crates/rodio"]
+exclude = ["compat/crates/bevy_text", "compat/crates/bevy_ui_widgets", "compat/crates/cpal", "compat/crates/rodio", "compat/crates/web-task"]
 members = [
   "crates/bevy_mmo_kit",
   "crates/bevy_mmo_core",
