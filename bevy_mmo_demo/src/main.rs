@@ -1,0 +1,114 @@
+//! 卧龙村离线演示。世界环境按十倍速运行，人物动作、镜头和物理帧保持实时。
+mod cast;
+mod climate;
+mod river;
+mod tour;
+mod village;
+
+use bevy::{
+    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
+    prelude::*,
+    window::WindowResolution,
+};
+use bevy_mmo_kit::{
+    EngineShaders,
+    environment::{self, EnvironmentFrame, EnvironmentMain, EnvironmentView, FogBaseline, SceneSun},
+    grass::Grass,
+    post, post_fog,
+    scene::{ExtendedTerrain, TerrainMaterial},
+    surface::Surface,
+    view::{FocusTarget, MainCamera},
+    water::WaterPlugin,
+    world_environment::{EnvironmentRain, EnvironmentSky},
+};
+use std::path::PathBuf;
+use village::{AssetRoot, Village};
+
+fn main() {
+    let beside = std::env::current_exe().unwrap().parent().unwrap().join("assets");
+    let bundle = beside.parent().unwrap().join("../Resources/assets");
+    let root =
+        [beside, bundle, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")].into_iter().find(|path| path.join("map.json").is_file()).expect("缺少卧龙村 assets/map.json");
+    let seed = std::env::var("WOLONG_SEED").map_or_else(|_| fastrand::u64(..), |v| v.parse().expect("WOLONG_SEED 需要无符号整数"));
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: root.to_string_lossy().into_owned(), ..default() }).set(WindowPlugin {
+        primary_window: Some(Window { title: "卧龙村 · Bevy MMO Kit".into(), resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.), ..default() }),
+        ..default()
+    }))
+    .add_plugins((
+        EngineShaders,
+        WaterPlugin,
+        post::PostPlugin,
+        MaterialPlugin::<TerrainMaterial>::default(),
+        MaterialPlugin::<ExtendedTerrain>::default(),
+        MaterialPlugin::<Grass>::default(),
+        MaterialPlugin::<Surface>::default(),
+        MaterialPlugin::<EnvironmentSky>::default(),
+        MaterialPlugin::<EnvironmentRain>::default(),
+    ))
+    .insert_resource(AssetRoot(root))
+    .insert_resource(climate::Forecast::new(seed))
+    .insert_resource(FogBaseline([0.66, 0.76, 0.83, 32., 195.]))
+    .init_resource::<EnvironmentFrame>()
+    .add_systems(Startup, (village::load, setup, village::spawn, cast::spawn, river::prepare, tour::caption).chain())
+    .add_systems(
+        Update,
+        (
+            cast::animate,
+            climate::update,
+            climate::ground.after(climate::update),
+            (post::sync, tour::move_camera, post::focus, river::update).chain(),
+            environment::render.after(climate::update).after(tour::move_camera),
+            environment::apply_fog.after(climate::update),
+            tour::status.after(climate::update),
+        ),
+    );
+    post_fog::optimize_shader(&app, false);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use bevy::render::{
+            RenderApp, RenderStartup,
+            batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
+            init_gpu_resource,
+        };
+        app.sub_app_mut(RenderApp).insert_resource(GpuPreprocessingSupport { max_supported_mode: GpuPreprocessingMode::None }).add_systems(
+            RenderStartup,
+            (|mut mode: ResMut<GpuPreprocessingSupport>| {
+                mode.max_supported_mode = GpuPreprocessingMode::None;
+            })
+            .after(init_gpu_resource::<GpuPreprocessingSupport>),
+        );
+    }
+    if let Some(dir) = std::env::var_os("WOLONG_CAPTURE_DIR") {
+        app.insert_resource(tour::CaptureDir(PathBuf::from(dir))).add_systems(Last, tour::capture);
+    }
+    app.run();
+}
+
+fn setup(mut commands: Commands, village: Res<Village>) {
+    let sun = commands
+        .spawn((
+            SceneSun,
+            DirectionalLight { shadow_maps_enabled: true, contact_shadows_enabled: true, illuminance: 12000., ..default() },
+            bevy::light::CascadeShadowConfigBuilder { num_cascades: 3, first_cascade_far_bound: 10., maximum_distance: 65., ..default() }.build(),
+        ))
+        .id();
+    let camera = commands
+        .spawn((
+            Camera3d::default(),
+            MainCamera,
+            EnvironmentMain,
+            EnvironmentView,
+            IsDefaultUiCamera,
+            Msaa::Off,
+            Tonemapping::Linear,
+            DistanceFog::default(),
+            Projection::Perspective(PerspectiveProjection { fov: 0.78, near: 0.2, far: 300., ..default() }),
+            DepthPrepass,
+            bevy::pbr::ContactShadows { linear_steps: 4, length: 0.16, thickness: 0.045 },
+        ))
+        .id();
+    commands.spawn((FocusTarget { height: 0. }, Transform::default()));
+    let lighting = serde_json::from_slice(&village.read("post.json")).expect("post.json 光照参数错误");
+    post::prepare(&mut commands, camera, sun, lighting);
+}

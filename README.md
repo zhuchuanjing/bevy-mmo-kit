@@ -6,6 +6,10 @@ Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from t
 
 *Wolong Village (卧龙村) in the Bevy client of Jiang Hun Three Kingdoms Classic.*
 
+## Offline demo
+
+Run `cargo run --release -p bevy_mmo_demo` to visit [Wolong Village / 卧龙村](bevy_mmo_demo). The camera tours the village, two characters and a pony as the clock advances at 10× speed. Weather, wet surfaces and snow change automatically. All assets ship with the project. No game server is needed.
+
 ## Weather showcase
 
 ![Snow in Wolong Village, with white drifts on the stone road and snow caught on branches](docs/images/weather/wolong-snow.png)
@@ -63,3 +67,5 @@ For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match 
 ## License
 
 The source code is licensed under either [Apache License, Version 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+
+The [Wolong Village demo assets](bevy_mmo_demo/assets/LICENSE.md) are licensed separately under CC BY 4.0.
