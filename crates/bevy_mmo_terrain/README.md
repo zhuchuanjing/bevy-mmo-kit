@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.8"
+bevy_mmo_terrain = "0.1.9"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`
@@ -63,3 +63,7 @@ grid-file directed start-x start-z target-x target-z range corner-clearance
 ```
 
 Grid paths are relative to the query file. Set `directed` to 0 for the player grid or 1 for directional portals. Coordinates and distances are in metres. The example loads all grids once, warms up once, then measures each query in the supplied order. Compare the output files byte for byte across builds. Each request writes a little-endian u32 node count followed by the returned pairs of little-endian f32 coordinates, including zero-length paths.
+
+### Foliage interaction
+
+Call `grass::Contacts::update` after movement, using world-space foot positions and horizontal facing directions. The closest eight bodies within 24 metres of the focus affect grass and low foliage. Mounted bodies have a longer and wider contact region. The grass shader keeps blade roots fixed and applies the same displacement to the colour, depth and shadow passes, including the previous position for motion vectors.

@@ -14,6 +14,36 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @if(!TREE_CROWN)
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> ground: vec4<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> contacts:array<vec4<f32>,33>;
+
+// 每个角色的足迹用短胶囊覆盖。先剔除远端，再沿扫过的线段求离根部最近的位置。
+// 沿尾迹衰减，压低草尖，离开后按宿主提供的弹性尾端回起。
+fn brush(root:vec2<f32>,y:f32,flex:f32,start:u32)->vec3<f32>{
+    let bounds=contacts[32];
+    if flex<=0. || any(root<bounds.xy) || any(root>bounds.zw) {return vec3<f32>(0.);}
+    var bias=vec3<f32>(0.);
+    for(var j=0u;j<16u;j+=2u){
+        let head=contacts[start+j];
+        if head.w<=0. {break;}
+        let delta=root-head.xz;
+        if dot(delta,delta)>49. {continue;}
+        let tail=contacts[start+j+1u];
+        let axis=tail.xz-head.xz;
+        let t=clamp(dot(delta,axis)/max(0.0001,dot(axis,axis)),0.,1.);
+        let away=delta-axis*t;
+        let r2=dot(away,away);
+        if r2>=head.w*head.w {continue;}
+        let above=y-mix(head.y,tail.y,t);
+        let vertical=smoothstep(-0.48,0.03,above)*(1.-smoothstep(tail.w-0.18,tail.w+0.15,above));
+        let amount=(1.-smoothstep(0.02,head.w*head.w,r2))*vertical*flex*(1.-0.57*t*t);
+        let side=vec2<f32>(-axis.y,axis.x);
+        let dir=select(away,side,r2<0.0009);
+        let move_xz=dir*inverseSqrt(max(dot(dir,dir),0.0001))*(head.w*0.75*amount);
+        bias+=vec3<f32>(move_xz.x,-0.38*amount,move_xz.y);
+    }
+    return bias*inverseSqrt(max(1.,dot(bias,bias)*1.24));
+}
+
 // 草和树共享世界空间的阵风。高频摆动随叶片位置变化，根部固定。
 fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
 @if(TREE_CROWN)
@@ -81,7 +111,11 @@ fn vertex(input:Vertex)->VertexOutput{
     let time=prepass_time.time;
 @else
     let time=globals.time;
-    let bend=sway(root,gain,phase,time);
+@if(TREE_CROWN)
+    let flex=0.44;
+@else
+    let flex=saturate(1.-v.uv.y)*saturate(1.-v.uv.y);
+    let bend=sway(root,gain,phase,time)+brush(root,base.y,flex,0u);
     let p=base+bend;
     out.world_position=vec4<f32>(p,1.);
     out.position=position_world_to_clip(p);
@@ -92,7 +126,7 @@ fn vertex(input:Vertex)->VertexOutput{
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal=normalize(v.normal+bend*2.1);
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
-    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time),1.);
+    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time)+brush(root,base.y,flex,16u),1.);
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;

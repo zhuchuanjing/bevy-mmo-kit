@@ -19,6 +19,8 @@ pub struct Grass {
     params: Vec4,
     #[uniform(5)]
     ground: Vec4,
+    #[uniform(9)]
+    contacts: [Vec4; 33],
     #[texture(8)]
     coverage: Option<Handle<Image>>,
     exact_coverage: bool,
@@ -32,6 +34,85 @@ pub struct Grass {
     pub(crate) snow_mask: Option<Handle<Image>>,
 }
 
+/// 一个局部接触体。坐标使用实际世界中的脚底位置，正向为行进朝向。
+#[derive(Clone, Copy)]
+pub struct Contact {
+    pub entity: Entity,
+    pub feet: Vec3,
+    pub forward: Vec2,
+    pub mounted: bool,
+}
+
+/// 每个观察者优先处理离焦点最近的八个接触体，保留前帧形变供运动矢量使用。
+#[derive(Default)]
+pub struct Contacts {
+    tails: Vec<(Entity, Vec3)>,
+    data: [Vec4; 32],
+}
+
+impl Contacts {
+    pub fn update(&mut self, grass: &mut Assets<Grass>, dt: f32, center: Vec3, bodies: impl Iterator<Item = Contact>) {
+        let mut near: Vec<_> = bodies.filter(|c| c.feet.distance_squared(center) < 24. * 24.).collect();
+        near.sort_unstable_by(|a, b| a.feet.distance_squared(center).total_cmp(&b.feet.distance_squared(center)).then(a.entity.cmp(&b.entity)));
+        near.truncate(8);
+        let mut data = [Vec4::ZERO; 32];
+        data[16..].copy_from_slice(&self.data[..16]);
+        let mut tails = Vec::with_capacity(near.len());
+        for (i, c) in near.into_iter().enumerate() {
+            let old = self.tails.iter().find(|(id, _)| *id == c.entity).map_or(c.feet, |p| p.1);
+            // 跨图或瞬移不能压出横贯地图的痕迹。正常离开时尾端在约半秒内收回。
+            let lag = if old.distance_squared(c.feet) > 25. { Vec3::ZERO } else { (old - c.feet) * (-dt * 5.5).exp() };
+            let tail = if lag.length_squared() < 0.0001 { c.feet } else { c.feet + lag };
+            tails.push((c.entity, tail));
+            let forward = c.forward.normalize_or_zero();
+            let axis = Vec3::new(forward.x, 0., forward.y);
+            let (half, radius, height) = if c.mounted { (0.68, 1.08, 2.35) } else { (0.12, 0.77, 1.72) };
+            data[i * 2] = (c.feet + axis * half).extend(radius);
+            data[i * 2 + 1] = (tail - axis * half).extend(height);
+        }
+        self.tails = tails;
+        // 前后两帧扫过的范围合并成一个包围盒。远处的草只需一次范围判断。
+        let mut contact_data = [Vec4::ZERO; 33];
+        contact_data[..32].copy_from_slice(&data);
+        let mut min = Vec2::splat(f32::MAX);
+        let mut max = Vec2::splat(f32::MIN);
+        for pair in data.chunks_exact(2).filter(|pair| pair[0].w > 0.) {
+            let r = Vec2::splat(pair[0].w);
+            min = min.min(pair[0].xz().min(pair[1].xz()) - r);
+            max = max.max(pair[0].xz().max(pair[1].xz()) + r);
+        }
+        contact_data[32] = Vec4::new(min.x, min.y, max.x, max.y);
+        // 新载入的地块也要收到静止人物的位置；静止时不反复标记材质变更。
+        let changed: Vec<_> = grass.iter().filter_map(|(id, g)| (g.contacts != contact_data).then_some(id)).collect();
+        for id in changed {
+            grass.get_mut(id).unwrap().contacts = contact_data;
+        }
+        self.data = data;
+    }
+}
+
+#[test]
+fn contacts_track_feet_and_recover_after_passage() {
+    let mut assets = Assets::default();
+    let handle = assets.add(Grass::patch(default(), default(), Vec2::ZERO, Vec2::ONE, [0.; 3], Shape::Cross));
+    let mut state = Contacts::default();
+    let actor = |x, mounted| Contact { entity: Entity::PLACEHOLDER, feet: Vec3::X * x, forward: Vec2::X, mounted };
+    let mut tick = |state: &mut Contacts, c| state.update(&mut assets, 1. / 60., Vec3::ZERO, std::iter::once(c));
+    tick(&mut state, actor(0., false));
+    let first = state.data[0];
+    tick(&mut state, actor(1., true));
+    assert_eq!(state.data[16], first);
+    assert!(state.data[0].w > first.w && state.data[1].x < 0.);
+    for _ in 0..90 {
+        tick(&mut state, actor(1., true));
+    }
+    assert!((state.data[1].x - 0.32).abs() < 0.001);
+    tick(&mut state, actor(12., true));
+    assert!(state.data[1].x > 11.);
+    state.update(&mut assets, 0.1, Vec3::ZERO, std::iter::empty());
+    assert_eq!(assets.get(&handle).unwrap().contacts[0].w, 0.);
+}
+
 impl Grass {
     pub fn patch(diffuse: Handle<Image>, light: Handle<Image>, min: Vec2, size: Vec2, wind: [f32; 3], shape: Shape) -> Self {
         Self {
@@ -39,6 +120,7 @@ impl Grass {
             light,
             params: Vec4::new(0.38, wind[0], wind[1], wind[2]),
             ground: Vec4::new(min.x, -min.y, size.x, size.y),
+            contacts: [Vec4::ZERO; 33],
             coverage: None,
             exact_coverage: false,
             billboard: shape == Shape::Billboard,
@@ -56,7 +138,14 @@ impl Grass {
 
     pub fn crown(diffuse: Handle<Image>, light: Handle<Image>, coverage: Option<Handle<Image>>, lighting: f32, cutoff: f32) -> Self {
         Self {
-            diffuse, light, coverage, params: Vec4::new(cutoff, 0., 0., lighting), ground: Vec4::ZERO, exact_coverage: false, billboard: false,
+            contacts: [Vec4::ZERO; 33],
+            diffuse,
+            light,
+            coverage,
+            params: Vec4::new(cutoff, 0., 0., lighting),
+            ground: Vec4::ZERO,
+            exact_coverage: false,
+            billboard: false,
             #[cfg(feature = "ground-weather")]
             snow: Vec4::ZERO,
             #[cfg(feature = "ground-weather")]
