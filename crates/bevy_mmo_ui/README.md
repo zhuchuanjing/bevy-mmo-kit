@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_ui = "0.1.0"
+bevy_mmo_ui = "0.2"
 ```
 
 ## Shader paths
@@ -41,3 +41,7 @@ bevy_mmo_avatar::shaders::configure(bevy_mmo_avatar::shaders::ShaderPaths {
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+
+## 0.2
+
+Browser bindings use `globalThis.bevy_mmo`. Install the JavaScript bridge before initializing Wasm.

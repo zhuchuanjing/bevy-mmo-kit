@@ -194,14 +194,14 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-#[ignore = "需指定隔离游戏服 JHSG_TEST_PORT，检查 WebSocket 限制与分片"]
+#[ignore = "需指定隔离游戏服 BEVY_MMO_TEST_PORT，检查 WebSocket 限制与分片"]
 fn websocket_protocol() {
     use tungstenite::protocol::frame::{
         Frame,
         coding::{CloseCode, Data, OpCode},
     };
     let port = std::env::var("BEVY_MMO_TEST_PORT").unwrap().parse::<u16>().unwrap();
-    assert!(!matches!(port, 18731 | 18742));
+    assert_ne!(port, 0);
     for (msg, code) in
         [(WsMessage::text("text"), CloseCode::Unsupported), (WsMessage::binary(vec![4, 0, 1, 0, 8, 4]), CloseCode::Invalid), (WsMessage::binary(vec![0; 32769]), CloseCode::Size)]
     {
@@ -209,23 +209,21 @@ fn websocket_protocol() {
         socket.ws.send(msg).unwrap();
         assert!(matches!(socket.ws.read().unwrap(), WsMessage::Close(Some(reason)) if reason.code == code));
     }
-    // Login.Login 帐号 qa，拆开四字节包头，并在中间插入 ping。
+    // 隔离回显服按原样返回完整包。分片拆开包头，并在中间插入 ping。
     let mut socket = GameSocket::connect(port).unwrap();
-    let first = Frame::message(vec![18, 0], OpCode::Data(Data::Binary), false);
-    // 两端原登录包的操作号不同，分片测试要发送各自服务端能解码的账号包。
-    let login = if option_env!("CARGO_BIN_NAME") == Some("mzs") { 2 } else { 1 };
-    let last = Frame::message(vec![1, 0, 8, login, 18, 10, 10, 2, b'q', b'a', 18, 0, 24, 6, 32, 4], OpCode::Data(Data::Continue), true);
+    let first = Frame::message(vec![6, 0], OpCode::Data(Data::Binary), false);
+    let last = Frame::message(vec![7, 0, 8, 1], OpCode::Data(Data::Continue), true);
     socket.ws.send(WsMessage::Frame(first)).unwrap();
     socket.ws.send(WsMessage::Ping(Bytes::from_static(b"ok"))).unwrap();
     assert!(matches!(socket.ws.read().unwrap(), WsMessage::Pong(data) if data == b"ok"[..]));
     socket.ws.send(WsMessage::Frame(last)).unwrap();
-    assert_eq!(socket.read().unwrap().unwrap().0, 203);
+    assert_eq!(socket.read().unwrap().unwrap(), (7, Bytes::from_static(&[8, 1])));
 }
 
 // 站点握手只验证 TLS、来源头与关闭流程，不向站点发任何登录包。
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-#[ignore = "需指定站点 JHSG_TEST_SITE，检查 TLS 握手、来源头放行与关闭"]
+#[ignore = "需指定站点 BEVY_MMO_TEST_SITE，检查 TLS 握手、来源头放行与关闭"]
 fn site_handshake() {
     let site = std::env::var("BEVY_MMO_TEST_SITE").unwrap();
     let mut socket = GameSocket::connect_site(&site).unwrap();
@@ -236,7 +234,7 @@ fn site_handshake() {
 // 这里用本地自签证书的回声服务连续收发大包，核对内容不被破坏。
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-#[ignore = "需自签证书目录 JHSG_TEST_TLS_DIR（cert.pem 与 key.pem），检查 TLS 非阻塞收发"]
+#[ignore = "需自签证书目录 BEVY_MMO_TEST_TLS_DIR（cert.pem 与 key.pem），检查 TLS 非阻塞收发"]
 fn tls_nonblocking_round_trip() {
     use std::{fs, net::TcpListener, thread, time::Instant};
     const ROUNDS: usize = 64;

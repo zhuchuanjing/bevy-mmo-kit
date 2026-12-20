@@ -9,7 +9,7 @@ use bevy::{
 };
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(js_namespace = jhsg)]
+#[wasm_bindgen(js_namespace = bevy_mmo)]
 extern "C" {
     fn text_edits(field: u32, x: f32, y: f32, generation: u32, ime: bool) -> Option<js_sys::Array>;
 }

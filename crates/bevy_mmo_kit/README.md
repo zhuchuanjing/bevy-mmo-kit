@@ -1,0 +1,15 @@
+# bevy_mmo_kit
+
+Integrated Bevy 0.20 runtime. Add `EngineShaders` after the asset plugin. Use separate `webgpu-web` and `webgl-web` builds.
+
+## Integration
+
+- Load the asset plugin before `EngineShaders`. The component crates remain usable individually.
+- Serve the files in `web/` together as ES modules. Pass `wasmBase`, `textureDirs`, `mapNames`, `sceneStages` and an application-specific `storageKey` to `createPage`. Supply authentication and custom hooks in `extra`. The page exposes `globalThis.bevy_mmo` before Wasm starts. The query parameter `v` versions scripts and `a` versions the asset manifest and Wasm.
+- Locate this package and its resolved `bevy_mmo_terrain` and `bevy_mmo_environment` dependencies with `cargo metadata`. Use the terrain package’s `src/grid.rs` as module `grid`, import `grid::Grid`, include `navigation/ffi.rs`, and invoke `export_navigation!(move_step, clip_npc_ray);` in a Rust 2024 cdylib.
+- Compile the C# sources under `managed/` with .NET 11 and Google.Protobuf. Provide the matching `Library`, `MoveSymbol` and `RaySymbol` string constants in a partial `Navigation` class. Call `GameSocket.ListenAt(port, handler, allowedOrigins, cookieName)` on loopback. Pass a Unix socket path to `Redis`. Each record key owns its session, removal and save metadata. Games provide record bytes and account policy.
+- The Python tools support legacy prefab and clip import, grass placement, Wasm packaging and HTTP compression. Scene import requires UnityPy and NumPy. Brotli packaging uses the brotli module.
+
+## Checks
+
+Run `cargo test --workspace` from the repository root. From this package, run `python3 -B -m unittest tools.test_audio tools.test_audio_scene tools.test_wasm_http`. With Chrome and Playwright installed, run `node web/audio.test.cjs`, `node web/text_input.test.cjs`, then `dotnet build tests/Transport.csproj -c Release` and `node tests/transport.cjs`. For the navigation checks, put `navigation/*.rs` and the terrain crate’s `src/grid.rs` together in a temporary directory and run `rustc --edition 2024 --test test.rs -o check && ./check`.

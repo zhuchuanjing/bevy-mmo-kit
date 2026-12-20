@@ -42,6 +42,10 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 | [`bevy_mmo_net`](crates/bevy_mmo_net) | Binary WebSocket transport on desktop and the web, request tracking, native app setup and browser integration | [docs.rs](https://docs.rs/bevy_mmo_net) |
 | [`bevy_mmo_core`](crates/bevy_mmo_core) | ASTC 4×4 and BC7 texture loading, linear data textures, mip generation and keyframe curve sampling | [docs.rs](https://docs.rs/bevy_mmo_core) |
 
+## Integrated runtime
+
+[`bevy_mmo_kit`](crates/bevy_mmo_kit) provides the plugin exports, embedded shaders, browser modules, managed server components, shared navigation ABI and Python converters. Applications supply their protocol, authentication, world data and rules. The 0.2 network and UI browser bindings expect `globalThis.bevy_mmo`.
+
 ## Getting started
 
 Add the crates you need to a Bevy 0.20 project. This command adds the terrain and rendering crates.
@@ -54,7 +58,7 @@ For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match 
 
 ## 中文说明
 
-这套扩展源于《将魂三国》客户端引擎，由 11 个发布到 crates.io 的独立 crate 组成，使用 Bevy 0.20。上面的截图和视频均来自经典版卧龙村实机。[天气与积雪实现](docs/weather-and-snow.md)附有晴雪同机位对照和屋檐近景，介绍服务端如何同步积雪，以及着色器如何让石板路、枝叶和屋面形成不同的雪层。
+这套扩展源于《将魂三国》客户端引擎，由 11 个独立模块和统一接入包 `bevy_mmo_kit` 组成，使用 Bevy 0.20。上面的截图和视频均来自经典版卧龙村实机。[天气与积雪实现](docs/weather-and-snow.md)附有晴雪同机位对照和屋檐近景，介绍服务端如何同步积雪，以及着色器如何让石板路、枝叶和屋面形成不同的雪层。
 
 ## License
 

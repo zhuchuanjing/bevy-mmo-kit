@@ -2,6 +2,7 @@
 resolver = "3"
 exclude = ["compat/crates/bevy_text", "compat/crates/bevy_ui_widgets"]
 members = [
+  "crates/bevy_mmo_kit",
   "crates/bevy_mmo_core",
   "crates/bevy_mmo_terrain",
   "crates/bevy_mmo_avatar",

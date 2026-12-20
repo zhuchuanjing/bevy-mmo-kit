@@ -118,17 +118,17 @@ mod tests {
 
     #[test]
     fn site_addresses_are_split_into_origin_and_game_url() {
-        let site = Site::parse("https://jh.zhuai.tech").unwrap();
-        assert_eq!((site.host, site.port, site.secure), ("jh.zhuai.tech", 443, true));
-        assert_eq!(site.origin(), "https://jh.zhuai.tech");
-        assert_eq!(site.game_url(), "wss://jh.zhuai.tech/game");
+        let site = Site::parse("https://example.org").unwrap();
+        assert_eq!((site.host, site.port, site.secure), ("example.org", 443, true));
+        assert_eq!(site.origin(), "https://example.org");
+        assert_eq!(site.game_url(), "wss://example.org/game");
 
         let local = Site::parse("http://127.0.0.1:20031/").unwrap();
         assert_eq!((local.host, local.port, local.secure), ("127.0.0.1", 20031, false));
         assert_eq!(local.origin(), "http://127.0.0.1:20031");
         assert_eq!(local.game_url(), "ws://127.0.0.1:20031/game");
 
-        for invalid in ["jh.zhuai.tech", "ftp://jh.zhuai.tech", "https://", "https://host:port"] {
+        for invalid in ["example.org", "ftp://example.org", "https://", "https://host:port"] {
             assert!(Site::parse(invalid).is_err(), "{invalid} 应当被拒绝");
         }
     }

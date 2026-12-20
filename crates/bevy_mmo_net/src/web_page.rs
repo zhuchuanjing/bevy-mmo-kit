@@ -1,6 +1,6 @@
-//! 网页入口桥：窗口与资源插件、页面脚本接口、平台账号会话、鼠标取消与就绪信号。
+//! 网页入口桥：窗口与资源插件、页面脚本接口、鼠标取消与就绪信号。
 //!
-//! 入口页由各游戏提供，这里只声明共用的 `jhsg` 命名空间接口。
+//! 入口页由各游戏提供，这里只声明共用的 `bevy_mmo` 命名空间接口。
 //! 游戏专属的页面钩子由游戏侧自行声明。
 use bevy_mmo_ui::text_input;
 use bevy::{
@@ -14,17 +14,15 @@ use bevy::{
     prelude::*,
     ui::Pressed,
 };
-use std::{cell::RefCell, io};
+use std::io;
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(js_namespace = jhsg)]
+#[wasm_bindgen(js_namespace = bevy_mmo)]
 extern "C" {
     /// 游戏服端口，由入口页给出。
     pub fn game_port() -> u16;
     /// 关闭全部连接并离开游戏。
     pub fn quit();
-    /// 本次运行是否需要平台账号登录。
-    pub fn platform_required() -> bool;
     /// 页面显示失败原因并收集诊断信息。
     pub fn failure(reason: &str);
     fn file(path: &str) -> Option<js_sys::Uint8Array>;
@@ -39,66 +37,6 @@ extern "C" {
     /// 通知页面地图已经显示，可以撤掉载入遮罩。
     pub fn scene_visible(map: i32);
     fn take_mouse_cancellation() -> bool;
-    // 平台账号登录。网页向账号服务换取会话令牌，回包是 JSON 文本。
-    #[wasm_bindgen(catch)]
-    async fn platform_login(email: String, password: String) -> Result<String, JsValue>;
-    // 浏览器已登录时的身份确认。网页只向账号服务确认账号，令牌在握手 Cookie 里。
-    #[wasm_bindgen(catch)]
-    async fn platform_session() -> Result<String, JsValue>;
-    #[wasm_bindgen(js_name = "open_platform_site")]
-    fn open_site();
-}
-
-thread_local! {
-    // 平台会话：账号名与游戏服校验用的令牌。
-    static SESSION: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
-}
-
-/// 当前平台会话。没有登录时返回空。
-pub fn session() -> Option<(String, String)> {
-    SESSION.with(|slot| slot.borrow().clone())
-}
-
-/// 记录平台会话。
-pub fn set_session(session: Option<(String, String)>) {
-    SESSION.with(|slot| *slot.borrow_mut() = session);
-}
-
-/// 用平台账号登录，返回账号名与令牌。
-pub async fn sign_in_platform(email: String, password: String) -> io::Result<(String, String)> {
-    let raw = platform_login(email, password).await.map_err(|error| {
-        io::Error::other(error.as_string().unwrap_or_else(|| "平台账号登录失败".into()))
-    })?;
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|error| io::Error::other(format!("平台账号登录回包无效 {error}")))?;
-    let account = value.get("account").and_then(|item| item.as_str()).unwrap_or_default().to_owned();
-    let token = value.get("token").and_then(|item| item.as_str()).unwrap_or_default().to_owned();
-    if account.is_empty() || token.is_empty() {
-        return Err(io::Error::other("平台账号登录未返回账号或令牌"));
-    }
-    Ok((account, token))
-}
-
-/// 浏览器已登录时返回账号名；令牌留空，由游戏服用握手 Cookie 校验。未登录返回空。
-pub async fn current_platform_session() -> io::Result<Option<String>> {
-    let raw = platform_session().await.map_err(|error| {
-        io::Error::other(error.as_string().unwrap_or_else(|| "读取浏览器登录状态失败".into()))
-    })?;
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let value: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|error| io::Error::other(format!("浏览器登录状态回包无效 {error}")))?;
-    let account = value.get("account").and_then(|item| item.as_str()).unwrap_or_default();
-    if account.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(account.to_owned()))
-}
-
-/// 打开账号服务的注册页面。
-pub fn open_platform_site() {
-    open_site();
 }
 
 /// 地图编号只取自游戏服入场确认，下载失败时保留原画面。

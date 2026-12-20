@@ -3,7 +3,7 @@ use super::{Bytes, decode};
 use std::io;
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(js_namespace = jhsg)]
+#[wasm_bindgen(js_namespace = bevy_mmo)]
 extern "C" {
     #[wasm_bindgen(catch)]
     async fn connect(endpoint: String) -> Result<JsValue, JsValue>;

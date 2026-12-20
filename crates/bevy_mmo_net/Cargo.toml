@@ -1,8 +1,8 @@
 [package]
 name = "bevy_mmo_net"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
-description = "Binary websocket frames, in-flight requests, browser entry bridge and platform sign-in."
+description = "Binary websocket frames, in-flight requests, browser entry bridge and HTTP requests."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zhuchuanjing/bevy-mmo-kit"
 documentation = "https://docs.rs/bevy_mmo_net"
@@ -14,7 +14,6 @@ categories = ["game-development", "rendering::data-formats"]
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_winit", "async_executor", "ktx2", "png", "zstd_rust"] }
 bevy_mmo_core = { version = "0.1.0", path = "../bevy_mmo_core" }
 prost = "0.14"
-serde_json = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tungstenite = "0.30"
@@ -24,4 +23,4 @@ native-tls = "0.2"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-bevy_mmo_ui = { version = "0.1.0", path = "../bevy_mmo_ui" }
+bevy_mmo_ui = { version = "0.2", path = "../bevy_mmo_ui" }

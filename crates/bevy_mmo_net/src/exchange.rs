@@ -1,7 +1,6 @@
 //! 在途异步请求：派发一个请求，每帧轮询一次结果。
 //! 请求内容、结果处理与界面状态由游戏侧给出，引擎只负责派发与轮询。
 use bevy::{
-    prelude::*,
     tasks::{ConditionalSend, IoTaskPool, Task, futures_lite::future},
 };
 

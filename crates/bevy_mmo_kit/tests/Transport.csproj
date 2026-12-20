@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../managed/WebSocket.cs" />
+    <Compile Include="Transport.cs" />
+    <PackageReference Include="Google.Protobuf" Version="3.37.0" />
+  </ItemGroup>
+</Project>

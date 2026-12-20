@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_ui"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Atlas slicing, tinting, XML layout interpretation, skins and browser text input."
 license = "MIT OR Apache-2.0"
