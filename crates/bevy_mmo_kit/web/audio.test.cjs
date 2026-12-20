@@ -14,7 +14,8 @@ async function testStartup(browser) {
         await context.route(origin + "/**", async route => {
             const url = new URL(route.request().url());
             if (url.pathname === "/parent") {
-                return route.fulfill({contentType: "text/html", body: '<iframe src="/game"></iframe>'});
+                const src = url.searchParams.has("port") ? "/game?port" : "/game";
+                return route.fulfill({contentType: "text/html", body: `<iframe src="${src}"></iframe>`});
             }
             if (url.pathname === "/game") {
                 const missingNode = url.searchParams.has("missing-node");
@@ -26,7 +27,7 @@ async function testStartup(browser) {
                         <script type="module">
                         import {createPage} from "/page.js";
                         ${missingNode ? 'Object.defineProperty(window, "AudioWorkletNode", {value: undefined});' : ''}
-                        createPage({requireAudioWorklet: true}).start(() => {});
+                        createPage({requireAudioWorklet: true, allowPortAudio: ${url.searchParams.has("port")}}).start(() => {});
                         </script>`,
                 });
             }
@@ -65,6 +66,16 @@ async function testStartup(browser) {
         assert.match(missing, /独立音频线程不可用，缺少 AudioWorkletNode。/);
         assert.match(missing, /打开方式：独立页面/);
         assert.match(missing, /跨源隔离=有，SharedArrayBuffer=有/);
+
+        await page.goto(origin + "/parent?port");
+        const portReport = frame.locator("#diag-text");
+        await portReport.waitFor();
+        await page.frame({url: /\/game\?port$/}).waitForFunction(() =>
+            document.querySelector("#diag-text")?.value.includes("测试未启用图形后端"));
+        const port = await portReport.inputValue();
+        assert.match(port, /跨源隔离=无，SharedArrayBuffer=无/);
+        assert.match(port, /音频输出：消息缓冲 AudioWorklet/);
+        assert.match(port, /探测图形后端与读取资源清单/);
     } finally {
         await context.close();
     }
