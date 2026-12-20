@@ -38,3 +38,18 @@ format continues to require one to sixteen layers, weights and ground lighting.
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+
+### Gate collision switches
+
+A moving gate can share its cells with a separately toggled obstacle. Add a
+`switch` with a state `index` outside the primary gate range and an `objects`
+array of unique collider IDs. Each open and close frame then requires a
+`combined` record containing `flags`, `walls` and `support` sampled with that
+obstacle enabled. Both records use the same cell order and animation pose.
+Only state 1 enables the obstacle. Changing it preserves the current frame,
+including a paused frame. The active collider IDs return the identity pose
+for camera meshes already expressed in world space.
+
+Each primary gate still owns a disjoint set of cells. Include all cells
+that change in either configuration. Bake the static geometry removal list
+over both configurations. Existing gates omit both optional fields.
