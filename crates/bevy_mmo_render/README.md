@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.3.0"
+bevy_mmo_render = "0.3.4"
 ```
 
 ## Shader paths
@@ -39,6 +39,24 @@ bevy_mmo_render::shaders::configure(bevy_mmo_render::shaders::ShaderPaths {
     ..Default::default()
 });
 ```
+
+## Adaptive effects
+
+Install `post::PostPlugin`, use `post::prepare` for the main camera and sun,
+and schedule `post::sync` after updating `post::Quality`. Schedule
+`post::focus` after camera movement where depth of field is supported.
+The controller uses real frame intervals and leaves the requested settings intact.
+Make the sun passed to `prepare` the sole volumetric light for the managed view.
+
+Two consecutive 0.75 s windows below 30 FPS reduce effects by one step.
+Eight windows with sufficient headroom restore one step. The controller respects
+a lower frame limit and delays repeated restoration attempts after a slowdown.
+It keeps the output resolution, texture bias, far plane and grass unchanged.
+The first step suspends light shafts, depth of field and motion blur, and uses
+the low SSAO sample count. Later steps suspend bloom and cap shadow maps at
+1024 and 512 pixels. WebGL2 skips the first step because those effects are
+unavailable there. The camera retains its volumetric fog settings so that
+Bevy can retire the render pass when the light is switched off.
 
 ## License
 

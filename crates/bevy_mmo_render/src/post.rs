@@ -8,7 +8,7 @@ use bevy::{
     anti_alias::taa::TemporalAntiAliasing,
     camera::Hdr,
     light::{FogVolume, VolumetricFog, VolumetricLight},
-    pbr::ScreenSpaceAmbientOcclusion,
+    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::{
         auto_exposure::{AutoExposure, AutoExposurePlugin},
         bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
@@ -22,11 +22,23 @@ use bevy::{
 };
 use serde::Deserialize;
 
+mod adaptive;
+pub use adaptive::EffectLevel;
+
+#[derive(Component)]
+pub struct FogSun(Entity);
+
 pub struct PostPlugin;
 
 impl Plugin for PostPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Quality>();
+        #[cfg(target_os = "macos")]
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(bevy::render::ExtractSchedule, keep_window_until_render_returns);
+        }
+        app.init_resource::<Quality>()
+            .init_resource::<EffectLevel>()
+            .add_systems(PreUpdate, adaptive::measure);
         #[cfg(feature = "webgl-web")]
         crate::webgl_cas::install(app);
         #[cfg(target_os = "macos")]
@@ -44,6 +56,19 @@ impl Plugin for PostPlugin {
             #[cfg(all(target_arch = "wasm32", feature = "webgpu-web"))]
             fix_webgpu_auto_exposure(app);
         }
+    }
+}
+
+// 最后一帧渲染线程清理窗口时，主线程可能正在等待渲染世界归还。
+// 在提取阶段留一份引用，等渲染世界回到主线程后再释放 macOS 窗口。
+#[cfg(target_os = "macos")]
+fn keep_window_until_render_returns(
+    exit: bevy::render::Extract<Res<Messages<AppExit>>>,
+    windows: bevy::render::Extract<Query<&bevy::window::RawHandleWrapper>>,
+    mut retained: Local<Vec<bevy::window::RawHandleWrapper>>,
+) {
+    if !exit.is_empty() && retained.is_empty() {
+        retained.extend(windows.iter().cloned());
     }
 }
 
@@ -195,7 +220,11 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
     commands.entity(camera).insert(bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default());
     // 环境光遮蔽与体积雾在 WebGL2 下建不出管线，一并跳过。
     if !WEBGL2 {
-        commands.entity(camera).insert(ScreenSpaceAmbientOcclusion { radius: 0.65, ..default() });
+        commands.entity(camera).insert((
+            FogSun(sun),
+            VolumetricFog { ambient_intensity: 0.035, step_count: 32, jitter: 0.5, ..default() },
+            ScreenSpaceAmbientOcclusion { radius: 0.65, ..default() },
+        ));
         commands.entity(sun).insert(VolumetricLight);
         commands.spawn((
             FogVolume {
@@ -217,18 +246,21 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
 pub fn sync(
     mut commands: Commands,
     quality: Res<Quality>,
+    level: Option<Res<EffectLevel>>,
     lighting: Res<Lighting>,
-    camera: Single<Entity, With<MainCamera>>,
+    camera: Single<(Entity, Option<&FogSun>), With<MainCamera>>,
     mut projection: Single<&mut Projection, With<MainCamera>>,
     mut shadows: ResMut<bevy::light::DirectionalLightShadowMap>,
     mut grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
     mut window: Single<&mut Window>,
 ) {
-    if !quality.is_changed() {
+    if !quality.is_changed() && !lighting.is_changed() && !level.as_ref().is_some_and(|v| v.is_changed()) {
         return;
     }
-    let quality = *quality;
-    let mut camera = commands.entity(*camera);
+    let level = level.as_deref().copied().unwrap_or_default();
+    let quality = level.apply(*quality);
+    let (id, sun) = camera.into_inner();
+    let mut camera = commands.entity(id);
     shadows.size = if quality.shadow < 0.33 {
         512
     } else if quality.shadow < 0.67 {
@@ -262,13 +294,24 @@ pub fn sync(
         } else {
             camera.remove::<AutoExposure>();
         }
-        if quality.volumetric_fog {
-            camera.insert(VolumetricFog { ambient_intensity: 0.035, step_count: 32, jitter: 0.5, ..default() });
+        // 只换环境遮蔽的采样档，避免运行中更换每个场景材质的着色器变体。
+        let quality_level = if level.reduced() {
+            ScreenSpaceAmbientOcclusionQualityLevel::Low
         } else {
-            camera.remove::<VolumetricFog>();
-        }
+            ScreenSpaceAmbientOcclusionQualityLevel::default()
+        };
+        camera.insert(ScreenSpaceAmbientOcclusion { radius: 0.65, quality_level, ..default() });
     }
     camera.insert(if quality.auto_exposure { lighting.grading() } else { ColorGrading::default() });
+    // Bevy 0.20 在没有体积光源时，遍历仍带 VolumetricFog 的相机清理渲染世界。
+    // 仅从相机移除组件会留下上一帧的体积光管线，关闭后仍在绘制。
+    if let Some(sun) = sun {
+        if quality.volumetric_fog {
+            commands.entity(sun.0).insert(VolumetricLight);
+        } else {
+            commands.entity(sun.0).remove::<VolumetricLight>();
+        }
+    }
     for mut visibility in &mut grass {
         *visibility = if quality.ground_detail { Visibility::Inherited } else { Visibility::Hidden };
     }
@@ -296,6 +339,7 @@ pub fn actor_aperture(distance: f32, fov: f32, pixels: u32, sensor: f32) -> f32 
 /// 景深跟随角色，并把体积雾块移到角色周围。
 pub fn focus(
     quality: Res<Quality>,
+    level: Option<Res<EffectLevel>>,
     mut commands: Commands,
     target: Single<(&Transform, &FocusTarget)>,
     camera: Single<(Entity, &Transform, &Camera, &Projection, Option<&mut DepthOfField>), With<MainCamera>>,
@@ -304,7 +348,7 @@ pub fn focus(
     let (id, tf, camera, projection, dof) = camera.into_inner();
     let (player, focus) = target.into_inner();
     mist.translation = player.translation;
-    if !quality.depth_of_field {
+    if !level.as_deref().copied().unwrap_or_default().apply(*quality).depth_of_field {
         if dof.is_some() {
             commands.entity(id).remove::<DepthOfField>();
         }
