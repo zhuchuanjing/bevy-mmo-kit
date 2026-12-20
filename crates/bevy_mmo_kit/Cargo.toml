@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_kit"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 
 description = "Integrated Bevy MMO plugins, browser runtime, managed server components and asset tools."
@@ -18,7 +18,7 @@ webgl-web = ["bevy/webgl2", "bevy_mmo_render/webgl-web"]
 [dependencies]
 bevy_mmo_audio = { version = "0.1", path = "../bevy_mmo_audio" }
 bevy_mmo_avatar = { version = "0.2.1", path = "../bevy_mmo_avatar" }
-bevy_mmo_camera = { version = "0.1", path = "../bevy_mmo_camera" }
+bevy_mmo_camera = { version = "0.1.1", path = "../bevy_mmo_camera" }
 bevy_mmo_core = { version = "0.1.2", path = "../bevy_mmo_core" }
 bevy_mmo_fx = { version = "0.1.2", path = "../bevy_mmo_fx" }
 bevy_mmo_nav = { version = "0.1", path = "../bevy_mmo_nav" }
