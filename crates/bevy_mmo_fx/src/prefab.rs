@@ -67,6 +67,7 @@ struct Track {
     u: Vec<Key<1>>,
     #[serde(default)]
     v: Vec<Key<1>>,
+    scale_axes: Option<[Vec<PropertyKey>; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +119,7 @@ impl Prefab {
                 for keys in [&t.position, &t.scale] {
                     bevy_mmo_core::curve::validate(keys, clock.duration)?;
                 }
-                if let Some(axes) = &t.position_axes {
+                for axes in [&t.position_axes, &t.scale_axes].into_iter().flatten() {
                     for keys in axes {
                         validate_property(keys)?;
                     }
@@ -178,6 +179,11 @@ impl Prefab {
             }
             if !t.scale.is_empty() {
                 pose.scale = sample(&t.scale, time).into();
+            }
+            if let Some(axes) = &t.scale_axes {
+                for (axis, keys) in axes.iter().enumerate() {
+                    pose.scale[axis] = property(keys, time, pose.scale[axis]);
+                }
             }
             if !t.u.is_empty() {
                 st.z = sample(&t.u, time)[0];

@@ -41,3 +41,7 @@ bevy_mmo_avatar::shaders::configure(bevy_mmo_avatar::shaders::ShaderPaths {
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+
+## Legacy mesh emitters
+
+A mesh can supply the spawn position and normal while a legacy animator drives emission, visibility and growth. Set optional `legacy.burst` to `{"at": 0.25, "count": 32}` for one emission per instance at the given time in seconds. A burst replaces continuous emission, must fit the particle limit and cannot have a repeating period. Optional `legacy.sizeGrow` holds scalar property keys. The relative growth factor accumulates over each particle’s lifetime. Node tracks also accept `scale_axes` with three scalar curves for independently stepped axes.

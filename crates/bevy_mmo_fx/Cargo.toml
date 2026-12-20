@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_fx"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Prefab instantiation, glass and glow materials, particle systems and emitters."
 license = "MIT OR Apache-2.0"

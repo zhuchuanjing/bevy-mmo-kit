@@ -96,7 +96,17 @@ struct Emitter {
 }
 
 #[derive(Deserialize)]
+struct Burst {
+    at: f32,
+    count: u16,
+}
+
+#[derive(Deserialize)]
 struct LegacyEmitter {
+    #[serde(default)]
+    burst: Option<Burst>,
+    #[serde(default, rename = "sizeGrow")]
+    growth: Vec<PropertyKey>,
     enabled: bool,
     #[serde(default)]
     emitting: Option<bool>,
@@ -158,6 +168,15 @@ impl Sources {
             {
                 return Err(format!("粒子节点 {} 形状、网格或发射参数错误", src.node));
             }
+            if let Some(old) = &src.legacy {
+                validate_property(&old.growth)?;
+                if old.burst.as_ref().is_some_and(|b| {
+                    !b.at.is_finite() || b.at < 0. || b.count == 0 || old.period.is_some()
+                        || src.limit != 0 && usize::from(b.count) > src.limit
+                }) || src.mesh.is_some() && old.tangent != Vec3::ZERO {
+                    return Err(format!("粒子节点 {} 单次发射或网格切向速度错误", src.node));
+                }
+            }
             if m.shader == "XYGlass" {
                 let handle = glass(m)?;
                 emitters.push((Arc::new(src), Look::Glass(handle)));
@@ -205,7 +224,7 @@ impl Clouds {
             let seed = Seed(owner.to_bits() as u32 ^ 0x32a5_b2b7);
             let mut entity = cmd.spawn((
                 ChildOf(owner),
-                Cloud { source: src.clone(), seed, particles: Vec::new(), delay: 0., last: None, time: PlaybackTime::new(started) },
+                Cloud { source: src.clone(), seed, particles: Vec::new(), delay: 0., fired: false, last: None, time: PlaybackTime::new(started) },
                 Mesh3d::default(),
                 NoFrustumCulling,
                 NotShadowCaster,
@@ -225,6 +244,7 @@ pub struct Cloud {
     particles: Vec<Particle>,
     seed: Seed,
     delay: f32,
+    fired: bool,
     last: Option<Vec3>,
     time: PlaybackTime,
 }
@@ -253,6 +273,25 @@ impl Seed {
     }
 }
 
+fn multiplier(growth: f32) -> f32 {
+    if growth >= 0. { 1. + growth } else { -growth }
+}
+
+impl LegacyEmitter {
+    // 在本次存活区间累积相对增长。曲线回到零后保留已长出的尺寸。
+    fn grow(&self, elapsed: f32, duration: f32) -> f32 {
+        let steps = (duration * 120.).ceil().clamp(1., 256.) as usize;
+        let dt = duration / steps as f32;
+        let mut log_scale = 0.;
+        for i in 0..steps {
+            let t = elapsed - (i as f32 + 0.5) * dt;
+            let t = self.period.map_or(t, |period| t.rem_euclid(period));
+            log_scale += multiplier(property(&self.growth, t, 0.)).ln();
+        }
+        (log_scale * dt).exp()
+    }
+}
+
 impl Emitter {
     fn rate_at(&self, elapsed: f32) -> [f32; 2] {
         self.legacy.as_ref().map_or(self.rate, |old| {
@@ -266,14 +305,14 @@ impl Emitter {
     }
 
     fn birth(&self, rng: &mut Seed, frame: Affine3A, motion: Vec3, age: f32) -> Particle {
-        let (mut p, dir) = if let Some(old) = &self.legacy {
+        let (mut p, dir) = if let Some(mesh) = &self.mesh {
+            mesh.sample(rng)
+        } else if let Some(old) = &self.legacy {
             let mut q = rng.xyz();
             while q.length_squared() > 1. || q.length_squared() < old.min_range.powi(2) {
                 q = rng.xyz();
             }
             (q * old.radius, Vec3::ZERO)
-        } else if let Some(mesh) = &self.mesh {
-            mesh.sample(rng)
         } else {
             match self.shape {
                 5 => (rng.xyz() * self.extent * 0.5, Vec3::Z),
@@ -323,6 +362,73 @@ fn blend<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(k
     a * (1. - weight) + b * weight
 }
 
+impl Cloud {
+    fn advance(&mut self, global: &GlobalTransform, delta: f64) {
+        let Cloud { source: src, particles, seed, delay, fired, last, time: playback } = self;
+        let first = last.is_none();
+        let step = playback.advance(delta);
+        let dt = if first && src.legacy.is_some() && src.mesh.is_some() { playback.elapsed } else { step } as f32;
+        let elapsed = playback.elapsed as f32;
+        let frame = global.affine();
+        let now = global.translation();
+        let motion = (now - last.replace(now).unwrap_or(now)) / dt.max(1e-6);
+        particles.retain_mut(|p| {
+            p.age += dt;
+            p.age < p.life
+        });
+        if let Some(burst) = src.legacy.as_ref().and_then(|old| old.burst.as_ref()) {
+            if !*fired && elapsed >= burst.at {
+                *fired = true;
+                let age = elapsed - burst.at;
+                for _ in 0..burst.count {
+                    let p = src.birth(seed, frame, motion, age);
+                    if p.age < p.life {
+                        particles.push(p);
+                    }
+                }
+            }
+        } else if src.mesh.is_some() && src.legacy.as_ref().is_some_and(|old| !old.min_rate.is_empty()) {
+            // 网格的动态发射率可能从零起步，不能按第一帧的微小速率预约下一颗。
+            let rate = seed.range(src.rate_at(elapsed - dt * 0.5));
+            if rate > 0. {
+                *delay -= rate * dt;
+                while *delay < 0. {
+                    if src.limit == 0 || particles.len() < src.limit {
+                        let p = src.birth(seed, frame, motion, -*delay / rate);
+                        if p.age < p.life {
+                            particles.push(p);
+                        }
+                    }
+                    *delay += 1.;
+                }
+            }
+        } else {
+            *delay -= dt;
+            while *delay < 0. {
+                let age = -*delay;
+                let rate = src.rate_at((elapsed - age).max(0.));
+                if rate[1] == 0. {
+                    *delay = 0.;
+                    break;
+                }
+                if src.limit == 0 || particles.len() < src.limit {
+                    let p = src.birth(seed, frame, motion, age);
+                    if p.age < p.life {
+                        particles.push(p)
+                    }
+                }
+                let rate = seed.range(rate);
+                *delay = if rate > 0. { *delay + rate.recip() } else { 0. };
+            }
+        }
+        if let Some(old) = &src.legacy && !old.growth.is_empty() {
+            for p in particles.iter_mut() {
+                p.size *= old.grow(elapsed, p.age.min(dt));
+            }
+        }
+    }
+}
+
 pub fn animate<C: Component>(
     time: Res<Time>,
     camera: Single<&GlobalTransform, With<C>>,
@@ -332,34 +438,13 @@ pub fn animate<C: Component>(
     let right = *camera.right();
     let up = *camera.up();
     for (global, cloud, mut handle, mut visibility) in &mut query {
-        let Cloud { source: src, particles, seed, delay, last, time: playback } = cloud.into_inner();
-        let dt = playback.advance(time.delta_secs_f64()) as f32;
+        let cloud = cloud.into_inner();
+        cloud.advance(global, time.delta_secs_f64());
+        let Cloud { source: src, particles, time: playback, .. } = cloud;
         let elapsed = playback.elapsed as f32;
         let frame = global.affine();
         let inv = frame.inverse();
         let now = global.translation();
-        let motion = (now - last.replace(now).unwrap_or(now)) / dt.max(1e-6);
-        particles.retain_mut(|p| {
-            p.age += dt;
-            p.age < p.life
-        });
-        *delay -= dt;
-        while *delay < 0. {
-            let age = -*delay;
-            let rate = src.rate_at((elapsed - age).max(0.));
-            if rate[1] == 0. {
-                *delay = 0.;
-                break;
-            }
-            if src.limit == 0 || particles.len() < src.limit {
-                let p = src.birth(seed, frame, motion, age);
-                if p.age < p.life {
-                    particles.push(p)
-                }
-            }
-            let rate = seed.range(rate);
-            *delay = if rate > 0. { *delay + rate.recip() } else { 0. };
-        }
         if particles.is_empty() || src.legacy.as_ref().is_some_and(|old| {
             let time = old.period.map_or(elapsed, |period| elapsed.rem_euclid(period));
             property(&old.visibility, time, if old.enabled { 1. } else { 0. }) < 0.5
@@ -388,10 +473,8 @@ pub fn animate<C: Component>(
                     frame.transform_point3(Quat::from_scaled_axis(legacy.local_orbit * p.age) * local)
                 }
             } else if src.world { local } else { frame.transform_point3(local) };
-            let size = if src.legacy.is_some() {
-                // ParticleAnimator.sizeGrow 在旧发射器里为每秒相对倍率。
-                let multiplier = if src.growth >= 0. { 1. + src.growth } else { -src.growth };
-                p.size * multiplier.powf(p.age)
+            let size = if let Some(old) = &src.legacy {
+                if old.growth.is_empty() { p.size * multiplier(src.growth).powf(p.age) } else { p.size }
             } else if src.scale.is_empty() { (p.size + src.growth * p.age).max(0.) } else { p.size * sample(&src.scale, t)[0] };
             let mut color = blend(&src.colors, t);
             if !src.alpha.is_empty() {
@@ -440,5 +523,99 @@ pub fn animate<C: Component>(
             handle.0 = meshes.add(mesh)
         }
         visibility.set_if_neq(Visibility::Inherited);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn emitter() -> Emitter {
+        serde_json::from_value(json!({
+            "node": 0, "mode": 0, "rate": [0,0], "life": [1,1], "size": [1,1],
+            "rotation": [0,0], "spin": [0,0], "speed": [2,2], "length": 1, "stretch": 0,
+            "colors": [[0,[1,1,1,1]]],
+            "material": {"texture": 1, "shader": "GlowEffectA_Add", "tint": [1,1,1,1],
+                         "gain": 1, "contrast": 1, "st": [1,1,0,0]},
+            "tiles": [1,1], "mesh": {"vertices": [[0,3,0]], "vertex_normals": [[1,0,0]]},
+            "legacy": {"enabled": true, "minEmission": [], "maxEmission": [], "radius": [0,0,0],
+                       "min_range": 0, "jitter": [0,0,0], "cycles": 1, "burst": {"at": 0.25, "count": 7},
+                       "sizeGrow": [[0,3,null,null],[0.75,0,null,null]]}
+        })).unwrap()
+    }
+
+    fn cloud(source: Arc<Emitter>) -> Cloud {
+        Cloud { source, particles: vec![], seed: Seed(1), delay: 0., fired: false, last: None, time: PlaybackTime::new(None) }
+    }
+
+    #[test]
+    fn one_shot_per_instance_and_growth_only_while_alive() {
+        let source = Arc::new(emitter());
+        let mut c = cloud(source.clone());
+        let frame = GlobalTransform::IDENTITY;
+        c.advance(&frame, 0.125);
+        assert!(c.particles.is_empty());
+        c.advance(&frame, 0.125);
+        assert_eq!(c.particles.len(), 7);
+        assert_eq!(c.particles[0].origin, Vec3::Y * 3.);
+        assert_eq!(c.particles[0].velocity, Vec3::X * 2.);
+        c.advance(&frame, 0.5);
+        c.advance(&frame, 0.125);
+        assert_eq!(c.particles.len(), 7);
+        assert!((c.particles[0].size - 2.).abs() < 1e-5);
+        let mut late = cloud(source.clone());
+        late.advance(&frame, 0.875);
+        assert_eq!(late.particles.len(), 7);
+        assert!((late.particles[0].size - c.particles[0].size).abs() < 1e-5);
+        c.advance(&frame, 1.);
+        assert!(c.particles.is_empty());
+        let mut expired = cloud(source);
+        expired.advance(&frame, 1.25);
+        assert!(expired.particles.is_empty());
+    }
+
+    #[test]
+    fn animated_rate_can_start_at_zero() {
+        let mut src = emitter();
+        src.life = [2., 2.];
+        let old = src.legacy.as_mut().unwrap();
+        old.burst = None;
+        old.min_rate = serde_json::from_value(json!([[0,0,16,16],[1,16,16,16]])).unwrap();
+        let mut c = cloud(Arc::new(src));
+        for _ in 0..64 {
+            c.advance(&GlobalTransform::IDENTITY, 1. / 64.);
+        }
+        assert_eq!(c.particles.len(), 8);
+    }
+
+    #[test]
+    fn rejects_invalid_burst_and_growth() {
+        for i in 0..5 {
+            let mut src = emitter();
+            let old = src.legacy.as_mut().unwrap();
+            match i {
+                0 => old.burst.as_mut().unwrap().at = -1.,
+                1 => old.burst.as_mut().unwrap().count = 0,
+                2 => old.period = Some(1.),
+                3 => src.limit = 6,
+                _ => old.growth.reverse(),
+            }
+            let sources = Sources { emitters: vec![src] };
+            let images = HashMap::from([(1, (Handle::default(), Handle::default()))]);
+            assert!(sources.prepare(1, &mut Assets::default(), &images).is_err());
+        }
+    }
+
+    #[test]
+    fn separate_scale_axes_preserve_steps() {
+        let graph: crate::prefab::Prefab = serde_json::from_value(json!({
+            "nodes": [{"name":"root","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],
+                       "track":{"clip":0,"scale_axes":[[[0,1,2,2],[1,3,2,2]],[],[[0,1,null,null],[1,4,null,null]]]}}],
+            "clips": [{"owner":0,"duration":1,"looping":false}], "meshes": {}, "materials": {}
+        })).unwrap();
+        graph.validate().unwrap();
+        assert_eq!(graph.pose(0, 0.5).0.scale, Vec3::new(2., 1., 1.));
+        assert_eq!(graph.pose(0, 1.).0.scale.z, 4.);
     }
 }
