@@ -35,7 +35,8 @@ def scene_height(scene, *, vertical_scale=1.):
     size = [(n - 1) * h["m_Scale"][k] for n, k in zip(grid.shape, "xz")]
     origin = pose[[0, 2], 3]
     expected = np.eye(3)
-    expected[1, 1] = vertical_scale
+    if np.isclose(pose[1, 1], vertical_scale):
+        expected[1, 1] = pose[1, 1]
     if not np.allclose(pose[:3, :3], expected) or min(size) <= 0:
         raise ValueError("地表变换或尺寸无效")
     return grid, size, origin

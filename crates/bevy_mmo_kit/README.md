@@ -17,3 +17,5 @@ Run `cargo test --workspace` from the repository root. From this package, run `p
 ## Offline pipeline
 
 The tools package also reads UnityWeb scene graphs and skeletal meshes, converts binary scenery batches, samples terrain, rasterizes navigation masks, handles KTX2 mip chains, and packages Wasm. Use `tools.blocking.RASTER` to locate the standalone Rust rasterizer. Supply map-specific surface classification and height conventions in the application. Texture tests require Pillow, texture2ddecoder and etcpak. Run `python3 -B -m unittest discover -s tools -t .` to check the Python tools.
+
+For record storage tests, run `dotnet run --project tests/Records.csproj -- /path/to/temporary/redis.sock` with an isolated Redis instance. The application supplies the roster size and recovery period. It maps the internal creation and delivery results to its own protocol.
