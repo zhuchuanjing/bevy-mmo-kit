@@ -204,6 +204,10 @@ impl Material for Grass {
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         desc.primitive.cull_mode = None;
+        // 级联阴影使用光源机位，保留实际风动和接触形变，编译时移除镜头让位计算。
+        if !key.mesh_key.contains(bevy::pbr::MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO) {
+            desc.vertex.shader_defs.push("LENS_BEND".into());
+        }
         if key.bind_group_data.crown {
             desc.vertex.shader_defs.push("TREE_CROWN".into());
         }

@@ -5,6 +5,7 @@ import bevy_pbr::prepass::io::{Vertex,VertexOutput,decompress_vertex};
 import bevy_pbr::render::{forward_io::{Vertex,VertexOutput,decompress_vertex},mesh_view_bindings::globals};
 @if(PREPASS_PIPELINE)
 import bevy_render::globals::Globals;
+@if(GRASS_BILLBOARD || LENS_BEND)
 import bevy_pbr::render::mesh_view_bindings::view;
 
 @if(PREPASS_PIPELINE)
@@ -55,6 +56,7 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
 }
 
 // 仅主机位的视线内让叶片侧向分开。地面草从根部弯曲，枝叶沿世界坐标变形。
+@if(LENS_BEND)
 fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
     let eye=contacts[at];
     if eye.w==0. || any(abs(contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
@@ -135,7 +137,10 @@ fn vertex(input:Vertex)->VertexOutput{
 @else
     let flex=saturate(1.-v.uv.y)*saturate(1.-v.uv.y);
     let bend=sway(root,gain,phase,time)+brush(root,base.y,flex,0u);
+@if(LENS_BEND)
     let lens=clear_lens(base,flex,33u);
+@else
+    let lens=vec3<f32>(0.);
     let p=base+bend+lens;
     out.world_position=vec4<f32>(p,1.);
     out.position=position_world_to_clip(p);
@@ -145,8 +150,13 @@ fn vertex(input:Vertex)->VertexOutput{
 }
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal=normalize(v.normal+bend*2.1);
-@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
-    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time)+brush(root,base.y,flex,16u)+clear_lens(base,flex,35u),1.);
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+@if(LENS_BEND)
+    let old_lens=clear_lens(base,flex,35u);
+@else
+    let old_lens=vec3<f32>(0.);
+    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time)+brush(root,base.y,flex,16u)+old_lens,1.);
+}
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;
