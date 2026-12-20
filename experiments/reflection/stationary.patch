@@ -32,7 +32,7 @@ index 0621d6f..d861543 100644
 +        }
 +    }
  }
- 
+
  /// 每帧同步用到的输入。
 @@ -461,10 +484,11 @@ pub fn sync<F: QueryFilter>(
      let size = mirror_size(view.size);
@@ -67,7 +67,7 @@ index 0621d6f..d861543 100644
 @@ -520,6 +547,86 @@ mod tests {
          HeightField { heights, grid: [SIDE; 2], min: Vec2::ZERO, step: Vec2::splat(900. / 512.) }
      }
- 
+
 +    #[test]
 +    fn stationary_reflection_sleeps_and_camera_motion_resumes_immediately() {
 +        #[derive(Resource)]
