@@ -68,6 +68,8 @@ struct Track {
     #[serde(default)]
     v: Vec<Key<1>>,
     scale_axes: Option<[Vec<PropertyKey>; 3]>,
+    tint_axes: Option<[Vec<PropertyKey>; 4]>,
+    offset_axes: Option<[Vec<PropertyKey>; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -113,8 +115,12 @@ impl Prefab {
                 while let Some(k) = ancestor.filter(|&k| k != clock.owner) {
                     ancestor = self.nodes[k].parent;
                 }
-                if ancestor != Some(clock.owner) || ((!t.u.is_empty() || !t.v.is_empty()) && n.material.is_none()) {
+                if ancestor != Some(clock.owner) || ((!t.u.is_empty() || !t.v.is_empty() || t.offset_axes.is_some() || t.tint_axes.is_some()) && n.material.is_none())
+                    || t.offset_axes.is_some() && (!t.u.is_empty() || !t.v.is_empty()) {
                     return Err(format!("{} 动画组件与目标层级不符", n.name));
+                }
+                for keys in t.tint_axes.iter().flatten().chain(t.offset_axes.iter().flatten()) {
+                    validate_property(keys)?;
                 }
                 for keys in [&t.position, &t.scale] {
                     bevy_mmo_core::curve::validate(keys, clock.duration)?;
@@ -158,14 +164,31 @@ impl Prefab {
         mesh
     }
 
+    fn clock_time(&self, clip: usize, elapsed: f64) -> f32 {
+        let clock = &self.clips[clip];
+        let duration = f64::from(clock.duration);
+        (if clock.looping.unwrap_or(true) { elapsed.rem_euclid(duration) } else { elapsed.clamp(0., duration) }) as f32
+    }
+
+    pub(crate) fn apply_tint(&self, index: usize, elapsed: f64, tint: &mut Vec4) {
+        if let Some(t) = &self.nodes[index].track && let Some(axes) = &t.tint_axes {
+            let time = self.clock_time(t.clip, elapsed);
+            for (i, keys) in axes.iter().enumerate() {
+                tint[i] = property(keys, time, tint[i]);
+            }
+        }
+    }
+
     pub fn pose(&self, index: usize, elapsed: f64) -> (Transform, Vec4) {
         let n = &self.nodes[index];
         let mut pose = Transform { translation: n.position, rotation: n.rotation, scale: n.scale };
         let mut st = n.material.map_or(Vec4::ZERO, |id| self.materials[&id].st);
         if let Some(t) = &n.track {
-            let clock = &self.clips[t.clip];
-            let duration = f64::from(clock.duration);
-            let time = if clock.looping.unwrap_or(true) { elapsed.rem_euclid(duration) } else { elapsed.clamp(0., duration) } as f32;
+            let time = self.clock_time(t.clip, elapsed);
+            if let Some([u, v]) = &t.offset_axes {
+                st.z = property(u, time, st.z);
+                st.w = property(v, time, st.w);
+            }
             if !t.position.is_empty() {
                 pose.translation = sample(&t.position, time).into();
             }

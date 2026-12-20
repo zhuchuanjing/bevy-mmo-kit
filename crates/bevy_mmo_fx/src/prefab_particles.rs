@@ -124,6 +124,14 @@ struct LegacyEmitter {
     min_range: f32,
     jitter: Vec3,
     #[serde(default)]
+    world_orbit: Vec3,
+    #[serde(default)]
+    integrate_rate: bool,
+    #[serde(default, rename = "minSize")]
+    min_size: Vec<PropertyKey>,
+    #[serde(default, rename = "maxSize")]
+    max_size: Vec<PropertyKey>,
+    #[serde(default)]
     tangent: Vec3,
     #[serde(default)]
     local_orbit: Vec3,
@@ -157,7 +165,8 @@ impl Sources {
             if src.node >= count
                 || src.colors.is_empty()
                 || src.legacy.is_none() && src.rate[0] <= 0.
-                || src.life[0] <= 0.
+                || !src.life.iter().all(|n| n.is_finite()) || src.life[0] < 0.
+                || src.life[0] == 0. && (src.legacy.is_none() || src.life[1] <= 0.)
                 || !src.damping.is_finite() || src.damping <= 0.
                 || src.mode > 4
                 || src
@@ -170,6 +179,11 @@ impl Sources {
             }
             if let Some(old) = &src.legacy {
                 validate_property(&old.growth)?;
+                validate_property(&old.min_size)?;
+                validate_property(&old.max_size)?;
+                if !old.world_orbit.is_finite() {
+                    return Err(format!("粒子节点 {} 世界旋转轴无效", src.node));
+                }
                 if old.burst.as_ref().is_some_and(|b| {
                     !b.at.is_finite() || b.at < 0. || b.count == 0 || old.period.is_some()
                         || src.limit != 0 && usize::from(b.count) > src.limit
@@ -200,6 +214,9 @@ impl Sources {
             let (image, mask) = images.get(&m.texture).ok_or_else(|| format!("粒子缺少纹理 {}", m.texture))?;
             let alpha = match m.shader.as_str() {
                 "GlowEffectA_Alpha" => 1.,
+                "Particle Add" => 0.,
+                "Particle AddSmooth" | "ParticleAddSoftMulColor" => -1.,
+                "GlowEffectA_SrcColor" => -2.,
                 "GlowEffectA_Add" | "GlowEffectA_Add_After" | "GlowEffectB" => 0.,
                 _ => return Err(format!("未知粒子材质 {}", m.shader)),
             };
@@ -304,7 +321,14 @@ impl Emitter {
         })
     }
 
-    fn birth(&self, rng: &mut Seed, frame: Affine3A, motion: Vec3, age: f32) -> Particle {
+    fn birth(&self, rng: &mut Seed, frame: Affine3A, motion: Vec3, elapsed: f32, age: f32) -> Particle {
+        // 只在出生时取初始粒径，避免旧粒子随发射器一起缩放。
+        let size = self.legacy.as_ref().map_or(self.size, |old| {
+            let t = (elapsed - age).max(0.);
+            let t = old.period.map_or(t, |period| t.rem_euclid(period));
+            let lo = property(&old.min_size, t, self.size[0]).max(0.);
+            [lo, property(&old.max_size, t, self.size[1]).max(lo)]
+        });
         let (mut p, dir) = if let Some(mesh) = &self.mesh {
             mesh.sample(rng)
         } else if let Some(old) = &self.legacy {
@@ -342,7 +366,7 @@ impl Emitter {
             origin: p,
             velocity,
             force: self.force + rng.xyz() * self.turbulence,
-            size: rng.range(self.size),
+            size: rng.range(size),
             angle: rng.range(self.rotation),
             spin: rng.range(self.spin),
             life: rng.range(self.life),
@@ -367,7 +391,7 @@ impl Cloud {
         let Cloud { source: src, particles, seed, delay, fired, last, time: playback } = self;
         let first = last.is_none();
         let step = playback.advance(delta);
-        let dt = if first && src.legacy.is_some() && src.mesh.is_some() { playback.elapsed } else { step } as f32;
+        let dt = if first && src.legacy.as_ref().is_some_and(|old| src.mesh.is_some() || old.integrate_rate) { playback.elapsed } else { step } as f32;
         let elapsed = playback.elapsed as f32;
         let frame = global.affine();
         let now = global.translation();
@@ -381,20 +405,20 @@ impl Cloud {
                 *fired = true;
                 let age = elapsed - burst.at;
                 for _ in 0..burst.count {
-                    let p = src.birth(seed, frame, motion, age);
+                    let p = src.birth(seed, frame, motion, elapsed, age);
                     if p.age < p.life {
                         particles.push(p);
                     }
                 }
             }
-        } else if src.mesh.is_some() && src.legacy.as_ref().is_some_and(|old| !old.min_rate.is_empty()) {
-            // 网格的动态发射率可能从零起步，不能按第一帧的微小速率预约下一颗。
+        } else if src.legacy.as_ref().is_some_and(|old| (src.mesh.is_some() || old.integrate_rate) && !old.min_rate.is_empty()) {
+            // 动态发射率可能从零起步，不能按第一帧的微小速率预约下一颗。
             let rate = seed.range(src.rate_at(elapsed - dt * 0.5));
             if rate > 0. {
                 *delay -= rate * dt;
                 while *delay < 0. {
                     if src.limit == 0 || particles.len() < src.limit {
-                        let p = src.birth(seed, frame, motion, -*delay / rate);
+                        let p = src.birth(seed, frame, motion, elapsed, -*delay / rate);
                         if p.age < p.life {
                             particles.push(p);
                         }
@@ -412,7 +436,7 @@ impl Cloud {
                     break;
                 }
                 if src.limit == 0 || particles.len() < src.limit {
-                    let p = src.birth(seed, frame, motion, age);
+                    let p = src.birth(seed, frame, motion, elapsed, age);
                     if p.age < p.life {
                         particles.push(p)
                     }
@@ -473,6 +497,9 @@ pub fn animate<C: Component>(
                     frame.transform_point3(Quat::from_scaled_axis(legacy.local_orbit * p.age) * local)
                 }
             } else if src.world { local } else { frame.transform_point3(local) };
+            let center = if let Some(old) = &src.legacy && old.world_orbit != Vec3::ZERO {
+                now + Quat::from_scaled_axis(old.world_orbit * p.age) * (center - now)
+            } else { center };
             let size = if let Some(old) = &src.legacy {
                 if old.growth.is_empty() { p.size * multiplier(src.growth).powf(p.age) } else { p.size }
             } else if src.scale.is_empty() { (p.size + src.growth * p.age).max(0.) } else { p.size * sample(&src.scale, t)[0] };
@@ -587,6 +614,50 @@ mod tests {
             c.advance(&GlobalTransform::IDENTITY, 1. / 64.);
         }
         assert_eq!(c.particles.len(), 8);
+    }
+
+    #[test]
+    fn size_is_sampled_at_birth_even_on_a_late_frame() {
+        let mut src = emitter();
+        let old = src.legacy.as_mut().unwrap();
+        old.growth.clear();
+        old.min_size = serde_json::from_value(json!([[0,1,4,4],[1,5,4,4]])).unwrap();
+        old.max_size = serde_json::from_value(json!([[0,1,4,4],[1,5,4,4]])).unwrap();
+        let mut c = cloud(Arc::new(src));
+        c.advance(&GlobalTransform::IDENTITY, 0.75);
+        assert_eq!(c.particles.len(), 7);
+        c.advance(&GlobalTransform::IDENTITY, 0.125);
+        assert!(c.particles.iter().all(|p| p.size == 2.));
+    }
+
+    #[test]
+    fn separate_glow_instance_clocks_and_blend_modes() {
+        let graph: crate::prefab::Prefab = serde_json::from_value(json!({
+            "nodes": [{"name":"r","position":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"mesh":1,"material":1,
+                "track":{"clip":0,"tint_axes":[[],[],[],[[0,0,1,1],[1,1,1,1]]],
+                         "offset_axes":[[[0,0,2,2],[1,2,2,2]],[]]}}],
+            "clips":[{"owner":0,"duration":1,"looping":false}],
+            "materials":{"1":{"texture":1,"shader":"GlowEffectA_Add","gain":1,"contrast":0,"st":[1,1,0,1],"tint":[1,1,1,1]}},
+            "meshes":{"1":{"positions":[[0,0,0]],"uv":[[0,0]],"colors":[[1,1,1,1]],"indices":[0,0,0]}}
+        })).unwrap();
+        graph.validate().unwrap();
+        for t in [0.75, 0.25, 1.25] {
+            let mut tint = Vec4::ONE;
+            graph.apply_tint(0, t, &mut tint);
+            assert_eq!(tint.w, (t as f32).min(1.));
+            assert_eq!(graph.pose(0,t).1, Vec4::new(1.,1.,2.*tint.w,1.));
+        }
+        for (shader, screen) in [("Particle Add",false), ("Particle AddSmooth",true),
+                                 ("ParticleAddSoftMulColor",true), ("GlowEffectA_SrcColor",true)] {
+            let mut src = emitter();
+            src.material.shader = shader.to_string();
+            let mut assets = Assets::default();
+            let images = HashMap::from([(1, (Handle::default(), Handle::default()))]);
+            let sources = Sources { emitters: vec![src] };
+            let clouds = sources.prepare(1, &mut assets, &images).unwrap();
+            let Look::Glow(h) = &clouds.0[0].1 else { panic!() };
+            assert_eq!(assets.get(h).unwrap().adjustment.z < 0., screen);
+        }
     }
 
     #[test]
