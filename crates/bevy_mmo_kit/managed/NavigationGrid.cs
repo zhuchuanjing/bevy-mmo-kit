@@ -60,7 +60,8 @@ internal sealed partial class Navigation {
     // 不同房间共用只读帧表。每个有机关的实例独占通行格、播放时钟和锁。
     internal int Map => map;
     internal sealed class GateTable {
-        internal readonly record struct Track(int Index, int[] Cells, byte[] Base, byte[][] Open, byte[][] Close);
+        internal readonly record struct Track(int Index, int[] Cells, byte[] Base, byte[][] Open, byte[][] Close,
+            int Switch, byte[][] CombinedOpen, byte[][] CombinedClose);
         internal readonly Track[] Tracks;
         internal readonly int Fps;
 
@@ -84,19 +85,31 @@ internal sealed partial class Navigation {
                         throw new InvalidDataException($"{path} 机关 {i} 通行格数不符");
                     return result;
                 }
-                byte[][] Clip(string name) {
+                int control = -1;
+                if (gate.TryGetProperty("switch", out var toggle)) {
+                    control = toggle.GetProperty("index").GetInt32();
+                    if (control < count) throw new InvalidDataException($"{path} 机关 {i} 组合开关与主轨冲突");
+                }
+                byte[][] Clip(string name, bool combined = false) {
                     var frames = gate.GetProperty(name);
                     if (frames.GetArrayLength() < 2) throw new InvalidDataException($"{path} 机关 {i} 缺少 {name} 帧");
-                    return frames.EnumerateArray().Select(f => Decode(f.GetProperty("flags"))).ToArray();
+                    return frames.EnumerateArray().Select(f => {
+                        if (f.TryGetProperty("combined", out var alternate) != (control >= 0))
+                            throw new InvalidDataException($"{path} 机关 {i} 组合帧与开关不匹配");
+                        return Decode((combined ? alternate : f).GetProperty("flags"));
+                    }).ToArray();
                 }
-                Tracks[i] = new Track(i, cells, Decode(gate.GetProperty("base")), Clip("open"), Clip("close"));
+                Tracks[i] = new Track(i, cells, Decode(gate.GetProperty("base")), Clip("open"), Clip("close"),
+                    control, control >= 0 ? Clip("open", true) : null, control >= 0 ? Clip("close", true) : null);
             }
         }
     }
 
     sealed class Playback(GateTable.Track track) {
         internal readonly GateTable.Track Track = track;
-        internal byte[][] Frames = track.Close;
+        internal bool Opening, Enabled;
+        internal byte[][] Frames => Enabled ? (Opening ? Track.CombinedOpen : Track.CombinedClose)
+                                            : (Opening ? Track.Open : Track.Close);
         internal int Frame = -1;
         internal long? Started;
 
@@ -134,15 +147,26 @@ internal sealed partial class Navigation {
     }
 
     internal void ChangeGate(int index, int value) {
-        if (active == null || (uint)index >= active.Length) return;
+        if (active == null || index < 0) return;
         lock (active) {
             long now = clock();
             UpdateFrames(now);
+            if (index >= active.Length) {
+                foreach (var gate in active) {
+                    if (gate.Track.Switch != index || gate.Enabled == (value == 1)) continue;
+                    // 按当前帧切换组合碰撞，不重置正在播放或已经暂停的主轨。
+                    gate.Enabled = value == 1;
+                    int frame = gate.Frame;
+                    gate.Frame = -1;
+                    gate.Apply(data, frame);
+                }
+                return;
+            }
             var p = active[index];
             if (p.Track.Cells.Length == 0) return;
             if (value == 3) { p.Started = null; return; }
             p.Started = now;
-            p.Frames = value == 1 ? p.Track.Open : p.Track.Close;
+            p.Opening = value == 1;
             p.Frame = -1;
             p.Apply(data, 0);
         }
