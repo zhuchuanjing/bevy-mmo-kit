@@ -9,6 +9,7 @@ pub mod layers;
 pub mod surface;
 pub mod micro;
 pub mod scene;
+mod sight;
 pub mod scene_pack;
 pub mod collision;
 pub mod gate_anim;

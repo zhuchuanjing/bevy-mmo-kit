@@ -4,6 +4,7 @@ use crate::gate_anim::{Gate, MovingGate};
 use crate::grass::{self, Grass, Shape};
 use crate::river::River;
 use crate::scenery;
+pub use crate::sight::Sight;
 use crate::surface::Surface;
 use crate::terrain as ground_mesh;
 use bevy::{
@@ -355,12 +356,14 @@ pub fn spawn_props_with_batching(
     batch_static: bool,
 ) {
     let mut bytes = props.bytes;
+    let mut sight = Sight::default();
     let mut palette = HashMap::new();
     let mut crowns = HashMap::new();
     let mut surface_batches = StaticBatches::default();
     let mut crown_batches = StaticBatches::default();
     for (b, look) in props.batches {
-        let mut mesh = scenery::mesh(&mut bytes, b.vertices, b.indices).unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
+        let fixed = b.gate.is_none() && b.moving_gate.is_none() && matches!(b.mode, Mode::Opaque | Mode::Mask);
+        let mut mesh = scenery::decode(&mut bytes, b.vertices, b.indices, fixed).unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
         if b.mode == Mode::Water {
             mesh.generate_tangents().expect("水面缺少有效 UV 或法线");
             let mut water = b.water.clone().unwrap_or_else(|| panic!("{} 贴图 {} 的水面缺少水材质参数，请重新转换地图", props.name, b.texture));
@@ -370,6 +373,7 @@ pub fn spawn_props_with_batching(
         }
         let cutoff = b.cutoff.unwrap_or(DEFAULT_CUTOFF);
         let transparent = matches!(b.mode, Mode::Blend | Mode::Waterfall);
+        sight.include(&mesh, b, look);
         let static_prop = batch_static && b.gate.is_none() && b.moving_gate.is_none() && !transparent;
         if b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.) {
             // 同一个树冠图集被多个材质复用。前向、深度与阴影均要读各自的裁切阈值。
@@ -424,6 +428,8 @@ pub fn spawn_props_with_batching(
             prop.insert(NotShadowCaster);
         }
     }
+    sight.finish();
+    commands.insert_resource(sight);
     assert!(bytes.is_empty(), "{} 地物数据多出 {} 字节", props.name, bytes.len());
     if batch_static {
         let count = surface_batches.pending.len() + crown_batches.pending.len();

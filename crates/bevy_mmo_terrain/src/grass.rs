@@ -20,7 +20,7 @@ pub struct Grass {
     #[uniform(5)]
     ground: Vec4,
     #[uniform(9)]
-    contacts: [Vec4; 33],
+    contacts: [Vec4; 37],
     #[texture(8)]
     coverage: Option<Handle<Image>>,
     exact_coverage: bool,
@@ -46,11 +46,18 @@ pub struct Contact {
 /// 每个观察者优先处理离焦点最近的八个接触体，保留前帧形变供运动矢量使用。
 #[derive(Default)]
 pub struct Contacts {
+    eye: Option<(Vec3, bool)>,
+    last_view: [Vec4; 2],
     tails: Vec<(Entity, Vec3)>,
     data: [Vec4; 32],
 }
 
 impl Contacts {
+    /// 只在对应主镜头下推开挡住人物的叶片，反射与光源视图仍绘制完整轮廓。
+    pub fn protect_view(&mut self, eye: Vec3, mounted: bool) {
+        self.eye = Some((eye, mounted));
+    }
+
     pub fn update(&mut self, grass: &mut Assets<Grass>, dt: f32, center: Vec3, bodies: impl Iterator<Item = Contact>) {
         let mut near: Vec<_> = bodies.filter(|c| c.feet.distance_squared(center) < 24. * 24.).collect();
         near.sort_unstable_by(|a, b| a.feet.distance_squared(center).total_cmp(&b.feet.distance_squared(center)).then(a.entity.cmp(&b.entity)));
@@ -72,7 +79,7 @@ impl Contacts {
         }
         self.tails = tails;
         // 前后两帧扫过的范围合并成一个包围盒。远处的草只需一次范围判断。
-        let mut contact_data = [Vec4::ZERO; 33];
+        let mut contact_data = [Vec4::ZERO; 37];
         contact_data[..32].copy_from_slice(&data);
         let mut min = Vec2::splat(f32::MAX);
         let mut max = Vec2::splat(f32::MIN);
@@ -82,6 +89,12 @@ impl Contacts {
             max = max.max(pair[0].xz().max(pair[1].xz()) + r);
         }
         contact_data[32] = Vec4::new(min.x, min.y, max.x, max.y);
+        if let Some((eye, mounted)) = self.eye.take() {
+            contact_data[33] = eye.extend(1.);
+            contact_data[34] = center.extend(if mounted { 1. } else { 0. });
+        }
+        contact_data[35..].copy_from_slice(&self.last_view);
+        self.last_view.copy_from_slice(&contact_data[33..35]);
         // 新载入的地块也要收到静止人物的位置；静止时不反复标记材质变更。
         let changed: Vec<_> = grass.iter().filter_map(|(id, g)| (g.contacts != contact_data).then_some(id)).collect();
         for id in changed {
@@ -120,7 +133,7 @@ impl Grass {
             light,
             params: Vec4::new(0.38, wind[0], wind[1], wind[2]),
             ground: Vec4::new(min.x, -min.y, size.x, size.y),
-            contacts: [Vec4::ZERO; 33],
+            contacts: [Vec4::ZERO; 37],
             coverage: None,
             exact_coverage: false,
             billboard: shape == Shape::Billboard,
@@ -138,7 +151,7 @@ impl Grass {
 
     pub fn crown(diffuse: Handle<Image>, light: Handle<Image>, coverage: Option<Handle<Image>>, lighting: f32, cutoff: f32) -> Self {
         Self {
-            contacts: [Vec4::ZERO; 33],
+            contacts: [Vec4::ZERO; 37],
             diffuse,
             light,
             coverage,

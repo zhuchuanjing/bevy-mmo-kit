@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.9"
+bevy_mmo_terrain = "0.1.10"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`
@@ -67,3 +67,9 @@ Grid paths are relative to the query file. Set `directed` to 0 for the player gr
 ### Foliage interaction
 
 Call `grass::Contacts::update` after movement, using world-space foot positions and horizontal facing directions. The closest eight bodies within 24 metres of the focus affect grass and low foliage. Mounted bodies have a longer and wider contact region. The grass shader keeps blade roots fixed and applies the same displacement to the colour, depth and shadow passes, including the previous position for motion vectors.
+
+### Camera clearance
+
+`scene::spawn_props` and `scene::spawn_props_with_batching` build a new `scene::Sight` resource from the indexed static geometry each time a scene loads. Use `Sight::clearance(center, eye)` to query the usable length of a camera arm. The test considers both sides of a triangle. Dynamic doors, the terrain and player movement still use their own collision data. For a complete follow camera, use `bevy_mmo_kit::trail::Framing::place` after the ordinary camera probe and interpolation.
+
+Call `Contacts::protect_view(eye, mounted)` immediately before `Contacts::update` each frame to part grass along the main camera's line of sight. Pass the final camera position and the local character's mount state. The camera adjustment only affects the matching view. Physical contact still affects the shadow and reflection views.

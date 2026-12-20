@@ -168,6 +168,7 @@ pub fn vegetation(
     tour: Res<crate::tour::Tour>,
     actors: Query<(Entity, &Pose, &Transform)>,
     mut grass: ResMut<Assets<bevy_mmo_kit::grass::Grass>>,
+    camera: Single<&Transform, With<bevy_mmo_kit::view::MainCamera>>,
     mut contacts: Local<bevy_mmo_kit::grass::Contacts>,
 ) {
     let bodies = actors.iter().filter_map(|(entity, actor, pose)| {
@@ -177,5 +178,8 @@ pub fn vegetation(
         Some(bevy_mmo_kit::grass::Contact { entity, feet: pose.translation, forward: pose.forward().xz(), mounted: actor.horse.is_some() })
     });
     let center = if tour.on_road { tour.position } else { actors.iter().next().unwrap().2.translation };
+    if tour.on_road {
+        contacts.protect_view(camera.translation, tour.riding);
+    }
     contacts.update(&mut grass, time.delta_secs(), center, bodies);
 }

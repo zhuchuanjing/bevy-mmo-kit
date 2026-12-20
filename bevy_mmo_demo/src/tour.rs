@@ -60,6 +60,8 @@ pub fn move_camera(
     walk: Res<Walk>,
     keys: Res<ButtonInput<KeyCode>>,
     mut tour: ResMut<Tour>,
+    sight: Res<bevy_mmo_kit::scene::Sight>,
+    mut framing: Local<bevy_mmo_kit::trail::Framing>,
     mut camera: Single<&mut Transform, With<MainCamera>>,
     mut focus: Single<&mut Transform, (With<FocusTarget>, Without<MainCamera>)>,
 ) {
@@ -180,6 +182,7 @@ pub fn move_camera(
         let proposed = target + camera::offset(lens.yaw, lens.pitch, lens.distance);
         (bevy_mmo_kit::trail::tour_eye(&walk.ground, &walk.solids, target, proposed).unwrap_or(proposed), target)
     };
+    let (eye, target) = if t >= SKY { framing.place(&sight, &walk.ground, &walk.solids, target, eye, time.delta_secs()) } else { (eye, target) };
     focus.translation = target;
     camera.set_if_neq(Transform::from_translation(eye).looking_at(target, Vec3::Y));
 }
@@ -313,7 +316,8 @@ mod tests {
         let walk = Walk::load(&scene);
         let orbits = [0, 1].map(|index| orbit_start(&walk.paths[index]));
         let mut app = App::new();
-        app.insert_resource(walk)
+        app.insert_resource(crate::village::test_sight(&scene))
+            .insert_resource(walk)
             .init_resource::<EnvironmentFrame>()
             .init_resource::<Tour>()
             .init_resource::<ButtonInput<KeyCode>>()
@@ -336,6 +340,7 @@ mod tests {
             for frame in 0..(PERIOD as usize * 30) {
                 let t = frame as f32 / 30.;
                 *app.world_mut().resource_mut::<Tour>() = Tour { t, runner: i, paused: true, ..default() };
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1. / 30.));
                 app.update();
                 let tour = app.world().resource::<Tour>();
                 if !tour.on_road {
@@ -345,6 +350,8 @@ mod tests {
                 let center = app.world().get::<Transform>(target).unwrap().translation;
                 let arm = eye - center;
                 let direction = arm.xz().normalize();
+                let free = app.world().resource::<bevy_mmo_kit::scene::Sight>().clearance(center, eye);
+                assert!(free + 0.002 >= arm.length(), "角色 {i} 镜头被挡 t={t} 可用距离 {free}，跟距 {}", arm.length());
                 assert!(arm.is_finite() && arm.length() > 0.5, "角色 {i} 镜头穿入人物 t={t}，偏移 {arm:?}");
                 if tour.riding {
                     assert!(tour.distance <= app.world().resource::<Walk>().rides[i].length);
@@ -380,6 +387,7 @@ mod tests {
                 }
             }
             println!("角色 {i} 追尾 {behind}/{moving}，侧跟 {side}，回望 {front}，仰拍 {sky}，最短跟距 {min_chase:.2}，环绕 {turn:.3} 弧度，镜头距离 {near:.2} 至 {far:.2}");
+            assert!(min_chase >= 3., "角色 {i} 跟跑时镜头过近 {min_chase}");
             assert!(turn.abs() > 6.2 && near < 1.5 && far > 5. && behind > 75 && side > 50 && front > 50 && sky > 25);
         }
     }

@@ -143,7 +143,8 @@ fn classify(b: scene_pack::Batch) -> (scene::Batch, scene::Look) {
     };
     let lighting = match id {
         _ if matches!(b.shader.as_deref(), Some("nature_windy_leaves_166" | "TreeSoftOcclusionLeaves")) => -1.,
-        838 | 730 | 767 => -2.,
+        // 889 绿叶、806 花丛和 688 草叶均为大面积透明面片。
+        838 | 730 | 767 | 889 | 806 | 688 => -2.,
         891 | 881 | 811 | 679 | 771 | 888 | 901 => -1.,
         902 | 762 => -3.,
         _ => 0.,
@@ -230,4 +231,18 @@ impl Village {
         info!("卧龙村 {format}，高度网格 {}", village.heights.len());
         village
     }
+}
+
+#[cfg(test)]
+pub fn test_sight(village: &Village) -> scene::Sight {
+    let map: Map = serde_json::from_slice(&village.read("map.json")).unwrap();
+    let raw = village.read("scenery.bin");
+    let mut bytes = raw.as_slice();
+    let mut sight = scene::Sight::default();
+    for (b, look) in map.batches.into_iter().map(classify) {
+        let mesh = bevy_mmo_kit::scenery::mesh(&mut bytes, b.vertices, b.indices).unwrap();
+        sight.include(&mesh, &b, &look);
+    }
+    sight.finish();
+    sight
 }

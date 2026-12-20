@@ -32,6 +32,10 @@ fn layout(head: &[u8]) -> Result<(usize, usize, usize), String> {
 }
 
 pub fn mesh(bytes: &mut &[u8], vertices: usize, indices: usize) -> Result<Mesh, String> {
+    decode(bytes,vertices,indices,false)
+}
+
+pub(crate) fn decode(bytes: &mut &[u8], vertices: usize, indices: usize, compact: bool) -> Result<Mesh, String> {
     let Some(peek) = bytes.get(..8) else {
         return Err(format!("scenery.bin 剩余 {} 字节，无法读取批头", bytes.len()));
     };
@@ -106,6 +110,36 @@ pub fn mesh(bytes: &mut &[u8], vertices: usize, indices: usize) -> Result<Mesh, 
         // 导出时已反转 Z 轴，只需恢复三角形绕序。光照 UV 已换算到整张图集。
         triangles.extend_from_slice(&[a, c, b]);
     }
+    // 导出器给材质子网格保留了整件模型的顶点。只去掉索引完全未用的点，
+    // 顺序、颜色、两套 UV 和三角面均保持不变。动态门板仍按原顶点编号动画。
+    if compact && !triangles.is_empty() {
+        let mut remap = vec![u32::MAX; vertices];
+        for &id in &triangles {
+            remap[id as usize] = 0;
+        }
+        let mut n = 0;
+        for (i, id) in remap.iter_mut().enumerate() {
+            if *id == u32::MAX {
+                continue;
+            }
+            *id = n as u32;
+            pos[n] = pos[i];
+            uv[n] = uv[i];
+            uv2[n] = uv2[i];
+            colors[n] = colors[i];
+            n += 1;
+        }
+        if n < vertices {
+            pos.truncate(n);
+            uv.truncate(n);
+            uv2.truncate(n);
+            colors.truncate(n);
+            for id in &mut triangles {
+                *id = remap[*id as usize];
+            }
+        }
+    }
+    let vertices = pos.len();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
@@ -307,6 +341,29 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("缺少位置") };
         assert_eq!(pos[0], [0.5, 1.5, -2.5]);
         assert!(raw.is_empty());
+    }
+
+    #[test]
+    fn compact_static_mesh_preserves_indexed_attributes() {
+        let mut vertices = [[0.; 10]; 5];
+        vertices[0][0] = 900.;
+        vertices[2][2] = -900.;
+        vertices[1][0] = 1.;
+        vertices[4][1] = 1.;
+        vertices[3][4] = 0.73;
+        vertices[1][5] = 0.34;
+        vertices[4][7] = 0.92;
+        let bytes = v2_batch(&vertices, &[4, 1, 3]);
+        let source = mesh(&mut bytes.as_slice(), 5, 3).unwrap();
+        let tight = decode(&mut bytes.as_slice(), 5, 3, true).unwrap();
+        assert_eq!(source.count_vertices(), 5);
+        assert_eq!(tight.count_vertices(), 3);
+        for (a, b) in source.indices().unwrap().iter().zip(tight.indices().unwrap().iter()) {
+            for key in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL, Mesh::ATTRIBUTE_UV_0, Mesh::ATTRIBUTE_UV_1, Mesh::ATTRIBUTE_COLOR] {
+                let size = key.format.size() as usize;
+                assert_eq!(&source.attribute(key).unwrap().get_bytes()[a * size..(a + 1) * size], &tight.attribute(key).unwrap().get_bytes()[b * size..(b + 1) * size]);
+            }
+        }
     }
 
     #[test]

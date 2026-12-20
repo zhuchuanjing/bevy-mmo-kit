@@ -5,7 +5,6 @@ import bevy_pbr::prepass::io::{Vertex,VertexOutput,decompress_vertex};
 import bevy_pbr::render::{forward_io::{Vertex,VertexOutput,decompress_vertex},mesh_view_bindings::globals};
 @if(PREPASS_PIPELINE)
 import bevy_render::globals::Globals;
-@if(GRASS_BILLBOARD)
 import bevy_pbr::render::mesh_view_bindings::view;
 
 @if(PREPASS_PIPELINE)
@@ -14,7 +13,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @if(!TREE_CROWN)
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> ground: vec4<f32>;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> contacts:array<vec4<f32>,33>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> contacts:array<vec4<f32>,37>;
 
 // 每个角色的足迹用短胶囊覆盖。先剔除远端，再沿扫过的线段求离根部最近的位置。
 // 沿尾迹衰减，压低草尖，离开后按宿主提供的弹性尾端回起。
@@ -53,6 +52,26 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
     let gust=sin(time*1.4-dot(root,vec2<f32>(0.36,0.27)));
     let flutter=sin(phase+2.63*t);
     return gain*vec3<f32>(gust+0.25*flutter,-0.12*gust*gust+0.08*flutter,0.56*gust-0.32*flutter);
+}
+
+// 仅主机位的视线内让叶片侧向分开。地面草从根部弯曲，枝叶沿世界坐标变形。
+fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
+    let eye=contacts[at];
+    if eye.w==0. || any(abs(contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
+    let actor=contacts[at+1u];
+    let h=mix(1.,1.58,actor.w);
+    let axis=actor.xyz+vec3<f32>(0.,h,0.)-eye.xyz;
+    let v=p-eye.xyz;
+    if dot(v,v)>dot(axis,axis)+9. {return vec3<f32>(0.);}
+    let k=dot(v,axis)/max(dot(axis,axis),0.001);
+    if k< -0.15 || k>1.1 {return vec3<f32>(0.);}
+    let d=v-axis*k;
+    let right=vec2<f32>(axis.z,-axis.x)*inverseSqrt(max(0.001,dot(axis.xz,axis.xz)));
+    let side=dot(d.xz,right);
+    let width=mix(1.22,1.52,actor.w);
+    let amount=(1.-smoothstep(0.25,width,abs(side)))*(1.-smoothstep(h,h+0.75,abs(d.y)))*(1.-smoothstep(0.92,1.1,k))*smoothstep(-0.15,0.03,k)*flex;
+    let shift=right*clamp(side*3.,-1.,1.)*amount;
+    return vec3<f32>(shift.x,-0.85*amount,shift.y);
 }
 
 @vertex
@@ -116,7 +135,8 @@ fn vertex(input:Vertex)->VertexOutput{
 @else
     let flex=saturate(1.-v.uv.y)*saturate(1.-v.uv.y);
     let bend=sway(root,gain,phase,time)+brush(root,base.y,flex,0u);
-    let p=base+bend;
+    let lens=clear_lens(base,flex,33u);
+    let p=base+bend+lens;
     out.world_position=vec4<f32>(p,1.);
     out.position=position_world_to_clip(p);
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
@@ -126,7 +146,7 @@ fn vertex(input:Vertex)->VertexOutput{
 @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
     out.world_normal=normalize(v.normal+bend*2.1);
 @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
-    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time)+brush(root,base.y,flex,16u),1.);
+    out.previous_world_position=vec4<f32>(base+sway(root,gain,phase,time-prepass_time.delta_time)+brush(root,base.y,flex,16u)+clear_lens(base,flex,35u),1.);
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;

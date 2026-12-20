@@ -81,3 +81,102 @@ pub fn travelling(base: crate::camera::Orbit, height: f32, seconds: f32) -> (cra
     let s = u * u * (3. - 2. * u);
     (crate::camera::Orbit { yaw: base.yaw + y.lerp(y1, s), pitch: p.lerp(p1, s), distance: base.distance * r.lerp(r1, s) }, height + h.lerp(h1, s))
 }
+
+/// 跟随镜头在树冠和屋檐之间的可用臂长。仅修正当前帧的机位，不写回用户的轨道设置。
+#[derive(Default, Clone)]
+pub struct Framing {
+    previous: Option<(Vec3, f32, usize)>,
+}
+
+impl Framing {
+    /// 在原版探针和平滑之后检查最终视线。遇阻立即收臂，障碍移开后缓慢放回。
+    pub fn place(
+        &mut self,
+        sight: &crate::scene::Sight,
+        ground: &crate::ground::Ground,
+        solids: &crate::camera_probe::Occluders,
+        center: Vec3,
+        eye: Vec3,
+        dt: f32,
+    ) -> (Vec3, Vec3) {
+        let mut state = self.clone();
+        let mut best = state.clear(sight, ground, solids, center, eye, dt);
+        let mut focus = center;
+        // 原地图的可行走路线偶尔紧贴草垛或檐口。胸口处四面受阻时，
+        // 对头部和腰部重新求解，并检查调整后的视线，不允许镜头停在墙后。
+        let required = eye.distance(center).min(2.8);
+        if best.distance(center) + 0.001 < required {
+            for h in [0.32, 0.54, 0.72, 0.9, -0.28, -0.48] {
+                let aim = center + Vec3::Y * h;
+                let proposed = eye + Vec3::Y * h;
+                let end = ground.probe(solids, aim, proposed).unwrap_or(proposed);
+                let mut trial = Self::default();
+                let camera = trial.clear(sight, ground, solids, aim, end, dt);
+                if (camera.distance(aim) > best.distance(focus) || sight.clearance(focus, best) + 0.001 < best.distance(focus))
+                    && sight.clearance(aim, camera) + 0.001 >= camera.distance(aim)
+                {
+                    state = trial;
+                    best = camera;
+                    focus = aim;
+                    if camera.distance(aim) >= required {
+                        break;
+                    }
+                }
+            }
+        }
+        *self = state;
+        (best, focus)
+    }
+
+    fn clear(&mut self, sight: &crate::scene::Sight, ground: &crate::ground::Ground, solids: &crate::camera_probe::Occluders, center: Vec3, eye: Vec3, dt: f32) -> Vec3 {
+        let arm = eye - center;
+        let distance = arm.length();
+        if distance < 0.01 {
+            self.previous = None;
+            return eye;
+        }
+        let prev = self.previous.filter(|(p, _, _)| p.distance_squared(center) < 4.);
+        let yaw = arm.x.atan2(arm.z);
+        let mut direction = arm / distance;
+        let mut length = sight.clearance(center, eye);
+        let mut selected = 0;
+        // 仅在原方向将挤到人物身上时换角。先尝试上抬，再尝试左右。每个候选仍检测地形、墙和动态门。
+        let minimum = distance.min(3.15);
+        let last = prev.map_or(0, |v| v.2);
+        if length + 0.001 < minimum || last != 0 && length < distance.min(3.85) {
+            let choices = [(0., 0.68), (0., 1.02), (0.64, 0.43), (-0.64, 0.43), (1.35, 0.48), (-1.35, 0.48), (0., 1.38), (std::f32::consts::PI, 0.46)];
+            let mut score = length;
+            // 狭窄巷道中轴向候选可能全被墙挡住，再向周围试探斜向出口。
+            let directions = choices.len() + 48;
+            for i in std::iter::once(last).chain(1..=directions).filter(|&i| i != 0) {
+                let (turn, pitch) = if i <= choices.len() {
+                    choices[i - 1]
+                } else {
+                    if length >= minimum {
+                        break;
+                    }
+                    let n = i - choices.len() - 1;
+                    ((n % 16) as f32 * std::f32::consts::TAU / 16., [0.18, 0.79, 1.28][n / 16])
+                };
+                let alt = center + crate::camera::offset(yaw + turn, pitch, distance);
+                let candidate = ground.probe(solids, center, alt).unwrap_or(alt);
+                let free = sight.clearance(center, candidate).min(distance);
+                let value = free + if i == last && free >= minimum { 0.55 } else { 0. };
+                if value > score {
+                    selected = i;
+                    direction = (candidate - center).normalize_or_zero();
+                    length = free;
+                    score = value;
+                    if length >= minimum {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((_, old, _)) = prev {
+            length = length.min(old + dt.clamp(0., 0.1) * 7.);
+        }
+        self.previous = Some((center, length, selected));
+        center + direction * length.max(distance.min(0.55))
+    }
+}
