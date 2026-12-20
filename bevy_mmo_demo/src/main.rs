@@ -2,6 +2,7 @@
 mod cast;
 mod climate;
 mod river;
+mod route;
 mod tour;
 mod village;
 
@@ -50,11 +51,12 @@ fn main() {
     .insert_resource(climate::Forecast::new(seed))
     .insert_resource(FogBaseline([0.66, 0.76, 0.83, 32., 195.]))
     .init_resource::<EnvironmentFrame>()
+    .init_resource::<tour::Tour>()
     .add_systems(Startup, (village::load, setup, village::spawn, cast::spawn, river::prepare, tour::caption).chain())
     .add_systems(
         Update,
         (
-            cast::animate,
+            cast::animate.after(tour::move_camera),
             climate::update,
             climate::ground.after(climate::update),
             (post::sync, tour::move_camera, post::focus, river::update).chain(),
@@ -101,7 +103,7 @@ fn setup(mut commands: Commands, village: Res<Village>) {
             EnvironmentView,
             IsDefaultUiCamera,
             Msaa::Off,
-            Tonemapping::Linear,
+            Tonemapping::SomewhatBoringDisplayTransform,
             DistanceFog::default(),
             Projection::Perspective(PerspectiveProjection { fov: 0.78, near: 0.2, far: 300., ..default() }),
             DepthPrepass,

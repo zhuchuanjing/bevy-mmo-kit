@@ -68,7 +68,7 @@ impl Forecast {
         state.enter(1, Some(1));
         let climate = Climate::Clear;
         let (from, ground_from) = climate.conditions();
-        let start = 16 * 3600 + 45 * 60;
+        let start = 12 * 3600 + 20 * 60;
         Self {
             state,
             seed,

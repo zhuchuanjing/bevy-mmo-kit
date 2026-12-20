@@ -22,7 +22,7 @@ const STEP: f32 = 900. / 512.;
 pub struct Village {
     path: PathBuf,
     format: &'static str,
-    heights: Vec<f32>,
+    pub heights: Vec<f32>,
 }
 
 impl Village {
@@ -61,11 +61,8 @@ pub fn load(mut commands: Commands, root: Res<AssetRoot>, device: Res<RenderDevi
         None | Some("bc7") if bc7 => "bc7",
         request => panic!("无法加载纹理 {request:?}，显卡 ASTC={astc} BC7={bc7}"),
     };
-    let mut village = Village { path: root.0.clone(), format, heights: Vec::new() };
-    let data = village.read("height.bin");
-    assert_eq!(data.len(), GRID[0] * GRID[1] * 4, "height.bin 高度网格错误");
-    village.heights = data.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
-    info!("卧龙村 {format}，高度网格 {}", village.heights.len());
+    let village = Village::from_assets(root.0.clone(), format);
+    commands.insert_resource(crate::route::Walk::load(&village));
     commands.insert_resource(village);
 }
 
@@ -222,4 +219,15 @@ pub fn spawn(
         |p| village.height(p.x, p.z),
     );
     info!("地物 {} 批，草木 {} 簇", batches.len(), patches.iter().map(|p| p.count).sum::<usize>());
+}
+
+impl Village {
+    pub fn from_assets(path: PathBuf, format: &'static str) -> Self {
+        let mut village = Village { path, format, heights: Vec::new() };
+        let data = village.read("height.bin");
+        assert_eq!(data.len(), GRID[0] * GRID[1] * 4, "height.bin 高度网格错误");
+        village.heights = data.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
+        info!("卧龙村 {format}，高度网格 {}", village.heights.len());
+        village
+    }
 }
