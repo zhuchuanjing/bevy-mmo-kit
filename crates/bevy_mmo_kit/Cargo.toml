@@ -7,7 +7,7 @@ description = "Integrated Bevy MMO plugins, browser runtime, managed server comp
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zhuchuanjing/bevy-mmo-kit"
 readme = "README.md"
-include = ["src/**", "web/*.js", "web/*.cjs", "tools/*.py", "managed/*.cs", "navigation/*.rs", "tests/*.cs", "tests/*.csproj", "tests/*.cjs", "README.md"]
+include = ["src/**", "web/*.js", "web/*.cjs", "tools/*.py", "tools/*.rs", "managed/*.cs", "navigation/*.rs", "tests/*.cs", "tests/*.csproj", "tests/*.cjs", "README.md"]
 
 [features]
 default = []
