@@ -5,3 +5,7 @@ These two packages backport Bevy's [editable text value change](https://github.c
 Consumers using masked fields patch both packages from this repository. The widget patch prevents clipboard copies and accessibility values from exposing the password. The text patch keeps the editor layout masked while preserving cursor movement, editing and IME composition.
 
 The `bevy_mmo_*` packages remain registry dependencies. These two packages are Git patches for Bevy consumers and are excluded from this workspace's crates.io releases.
+
+## Browser audio
+
+The `cpal` 0.18.2 patch and the `rodio` 0.22.2 compatibility package are also Git dependencies. Patch both in the application manifest. The rodio package re-exports rodio 0.23. See [AudioWorklet build requirements](crates/cpal/PATCH.md). The vendored CPAL sources retain their upstream Apache 2.0 license. Only the Wasm default host selection differs from upstream.

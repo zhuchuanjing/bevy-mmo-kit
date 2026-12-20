@@ -1,0 +1,24 @@
+[package]
+name = "rodio"
+version = "0.22.2"
+edition = "2024"
+publish = false
+
+# Bevy 0.20.1 requests rodio 0.22. Its audio code also works with rodio 0.23,
+# which uses the cpal 0.18 backend required by the game's browser AudioWorklet.
+[dependencies]
+rodio_023 = { package = "rodio", version = "0.23", default-features = false }
+
+[features]
+playback = ["rodio_023/playback"]
+tracing = ["rodio_023/tracing"]
+wasm-bindgen = ["rodio_023/wasm-bindgen"]
+claxon = ["rodio_023/flac"]
+flac = ["rodio_023/flac"]
+hound = ["rodio_023/hound"]
+lewton = ["rodio_023/lewton"]
+mp3 = ["rodio_023/mp3"]
+mp4 = ["rodio_023/mp4"]
+symphonia-aac = ["rodio_023/symphonia-aac"]
+vorbis = ["rodio_023/vorbis"]
+wav = ["rodio_023/wav"]
