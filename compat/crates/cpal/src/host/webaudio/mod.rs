@@ -10,12 +10,16 @@ extern crate web_sys;
 use std::sync::atomic::AtomicU64;
 use std::{
     fmt,
-    ops::DerefMut,
-    sync::{atomic::Ordering, Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     time::Duration,
 };
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
+use std::{
+    ops::DerefMut,
+    sync::{RwLock, atomic::Ordering},
+};
 
-#[cfg(not(target_feature = "atomics"))]
+#[cfg(all(not(target_feature = "atomics"), not(feature = "audioworklet-port")))]
 use std::sync::atomic::AtomicBool;
 
 #[cfg(target_feature = "atomics")]
@@ -26,19 +30,25 @@ use futures_util::StreamExt as _;
 type OutputDataCallbackArc = Arc<Mutex<dyn FnMut(&mut Data, &OutputCallbackInfo) + Send>>;
 
 use self::{
-    wasm_bindgen::{prelude::*, JsCast},
+    wasm_bindgen::{JsCast, prelude::*},
     web_sys::{AudioContext, AudioContextOptions},
 };
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
+use crate::Sample;
 use crate::{
-    host::ErrorCallbackArc,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
     BufferSize, ChannelCount, Data, DeviceDescription, DeviceDescriptionBuilder, DeviceDirection,
     DeviceId, Error, ErrorKind, FrameCount, InputCallbackInfo, OutputCallbackInfo,
-    OutputStreamTimestamp, Sample, SampleFormat, SampleRate, StreamConfig, StreamInstant,
+    OutputStreamTimestamp, SampleFormat, SampleRate, StreamConfig, StreamInstant,
     SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange,
+    host::ErrorCallbackArc,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
+#[cfg(all(not(target_feature = "atomics"), feature = "audioworklet-port"))]
+mod worklet_port;
+
 /// Type alias for shared closure handles used in audio callbacks
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
 type ClosureHandle = Arc<RwLock<Option<Closure<dyn FnMut()>>>>;
 
 #[cfg(target_feature = "atomics")]
@@ -66,14 +76,16 @@ pub struct Stream {
     buffer_size_frames: usize,
 
     // Single-threaded WASM: hold JS types directly. Safe because there is only one thread.
-    #[cfg(not(target_feature = "atomics"))]
+    #[cfg(all(not(target_feature = "atomics"), not(feature = "audioworklet-port")))]
     config: StreamConfig,
     #[cfg(not(target_feature = "atomics"))]
     ctx: Arc<AudioContext>,
-    #[cfg(not(target_feature = "atomics"))]
+    #[cfg(all(not(target_feature = "atomics"), not(feature = "audioworklet-port")))]
     on_ended_closures: Vec<ClosureHandle>,
-    #[cfg(not(target_feature = "atomics"))]
+    #[cfg(all(not(target_feature = "atomics"), not(feature = "audioworklet-port")))]
     is_started: Arc<AtomicBool>,
+    #[cfg(all(not(target_feature = "atomics"), feature = "audioworklet-port"))]
+    _worklet: worklet_port::Output,
 
     // Multi-threaded WASM (+atomics): all fields are Send+Sync; JS types are owned by a
     // spawn_local future on the local thread and are never stored here.
@@ -107,10 +119,14 @@ const MAX_SAMPLE_RATE: SampleRate = 768_000;
 // https://webaudio.github.io/web-audio-api/#audio-processing-model
 const SUPPORTED_SAMPLE_FORMAT: SampleFormat = SampleFormat::F32;
 
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
 const DEFAULT_BUFFER_SIZE: usize = 2048;
+#[cfg(all(not(target_feature = "atomics"), feature = "audioworklet-port"))]
+const DEFAULT_BUFFER_SIZE: usize = 1024;
 
 // Minimum initial timer delay mandated by the HTML spec.
 // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
 const INITIAL_TIMEOUT_MS: i32 = 4;
 
 impl Host {
@@ -320,16 +336,12 @@ impl DeviceTrait for Device {
                 ),
             )
         })?;
-        let buffer_time_step_secs = buffer_time_step_secs(buffer_size_frames, config.sample_rate);
 
         // Keep `playback` monotonic: outputLatency can drop (e.g. the page calls `setSinkId()` to
         // switch output devices), which would pull `playback` backward.
         let data_callback = crate::host::monotonic_output_callback(data_callback);
         let data_callback: OutputDataCallbackArc = Arc::new(Mutex::new(data_callback));
         let error_callback: ErrorCallbackArc = Arc::new(Mutex::new(error_callback));
-
-        #[cfg(not(target_feature = "atomics"))]
-        let is_started = Arc::new(AtomicBool::new(false));
 
         // Create the WebAudio stream.
         let stream_opts = AudioContextOptions::new();
@@ -361,6 +373,50 @@ impl DeviceTrait for Device {
         // stored in Stream (which is Send+Sync) and therefore never escape to another thread.
         #[allow(clippy::arc_with_non_send_sync)]
         let ctx = Arc::new(ctx);
+
+        #[cfg(all(not(target_feature = "atomics"), feature = "audioworklet-port"))]
+        {
+            let output = worklet_port::Output::new(
+                ctx.clone(),
+                config,
+                buffer_size_frames,
+                buffer_size_samples,
+                data_callback,
+                error_callback,
+            )?;
+            Ok(Self::Stream {
+                ctx,
+                buffer_size_frames,
+                _worklet: output,
+            })
+        }
+        #[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
+        Self::build_scheduled_output(
+            ctx,
+            config,
+            buffer_size_frames,
+            buffer_size_samples,
+            data_callback,
+            error_callback,
+        )
+    }
+}
+
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
+impl Device {
+    fn build_scheduled_output(
+        ctx: Arc<AudioContext>,
+        config: StreamConfig,
+        buffer_size_frames: usize,
+        buffer_size_samples: usize,
+        data_callback: OutputDataCallbackArc,
+        error_callback: ErrorCallbackArc,
+    ) -> Result<Stream, Error> {
+        let n_channels = config.channels as usize;
+        let sample_format = SUPPORTED_SAMPLE_FORMAT;
+        let buffer_time_step_secs = buffer_time_step_secs(buffer_size_frames, config.sample_rate);
+        #[cfg(not(target_feature = "atomics"))]
+        let is_started = Arc::new(AtomicBool::new(false));
 
         // A container for managing the lifecycle of the audio callbacks.
         let mut on_ended_closures: Vec<ClosureHandle> = Vec::new();
@@ -468,11 +524,7 @@ impl DeviceTrait for Device {
                                 .unwrap_or(0.0);
                                 let total_hw_latency_secs = {
                                     let sum = base_latency_secs + output_latency_secs;
-                                    if sum.is_finite() {
-                                        sum.max(0.0)
-                                    } else {
-                                        0.0
-                                    }
+                                    if sum.is_finite() { sum.max(0.0) } else { 0.0 }
                                 };
                                 let callback = StreamInstant::from_secs_f64(now);
                                 let playback = StreamInstant::from_secs_f64(
@@ -627,7 +679,7 @@ impl DeviceTrait for Device {
 
         #[cfg(not(target_feature = "atomics"))]
         {
-            Ok(Self::Stream {
+            Ok(Stream {
                 ctx,
                 on_ended_closures,
                 config,
@@ -678,7 +730,7 @@ impl DeviceTrait for Device {
                 // Stream dropped: close the AudioContext on the main thread.
                 let _ = ctx.close();
             });
-            Ok(Self::Stream {
+            Ok(Stream {
                 command_tx,
                 current_time_bits: current_time_bits_stream,
                 buffer_size_frames,
@@ -699,7 +751,7 @@ impl Stream {
 
 impl StreamTrait for Stream {
     fn play(&self) -> Result<(), Error> {
-        #[cfg(not(target_feature = "atomics"))]
+        #[cfg(all(not(target_feature = "atomics"), not(feature = "audioworklet-port")))]
         {
             let window = web_sys::window().unwrap();
             match self.ctx.resume() {
@@ -725,6 +777,15 @@ impl StreamTrait for Stream {
                     "Failed to resume audio context",
                 )),
             }
+        }
+        #[cfg(all(not(target_feature = "atomics"), feature = "audioworklet-port"))]
+        {
+            self.ctx.resume().map(|_| ()).map_err(|_| {
+                Error::with_message(
+                    ErrorKind::DeviceNotAvailable,
+                    "Failed to resume AudioWorklet context",
+                )
+            })
         }
         #[cfg(target_feature = "atomics")]
         self.command_tx.unbounded_send(Command::Play).map_err(|_| {
@@ -812,12 +873,14 @@ fn is_webaudio_available() -> bool {
         .is_some_and(|v| v.is_truthy())
 }
 
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
 fn buffer_time_step_secs(buffer_size_frames: usize, sample_rate: SampleRate) -> f64 {
     buffer_size_frames as f64 / sample_rate as f64
 }
 
 /// Stagger the initial `setTimeout` kicks for the double-buffer pair so the two closures
 /// don't fire at the same instant on the first tick.
+#[cfg(any(target_feature = "atomics", not(feature = "audioworklet-port")))]
 fn schedule_initial_timeouts(
     window: &web_sys::Window,
     on_ended_closures: &[ClosureHandle],

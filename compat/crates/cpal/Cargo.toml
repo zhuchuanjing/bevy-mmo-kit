@@ -81,6 +81,7 @@ audioworklet = [
     "web-sys/AudioWorkletNode",
     "web-sys/AudioWorkletNodeOptions",
 ]
+audioworklet-port = ["audioworklet", "web-sys/Event", "web-sys/MessageEvent", "web-sys/MessagePort"]
 custom = []
 default = []
 jack = ["dep:jack"]
