@@ -37,6 +37,13 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
+// 重复采样前缩小坐标范围，避免部分 WebGL2 设备在大坐标上丢失小数精度。
+// 继续使用未取整坐标的梯度，跨周期的 mip 选择保持连续。
+fn repeat_uv(uv: vec2<f32>) -> vec2<f32> {
+    @if(WEBGL2) return fract(uv);
+    @else return uv;
+}
+
 @if(!TERRAIN_GROUPS)
 fn layer_color(layer:i32, weight:f32, scale:f32, tile:vec2<f32>, dx:vec2<f32>, dy:vec2<f32>)->vec3<f32>{
     // 每层使用固定的数组索引，权重为零时不取样。
@@ -57,7 +64,7 @@ fn layer_color(layer:i32, weight:f32, scale:f32, tile:vec2<f32>, dx:vec2<f32>, d
 @else
         let tile_scale=vec2<f32>(scale);
         let tiling=vec2<f32>(1.)/tile_scale;
-        return textureSampleGrad(layers,tile_sampler,tile*tiling,layer,dx*tiling,dy*tiling).rgb*weight;
+        return textureSampleGrad(layers,tile_sampler,repeat_uv(tile*tiling),layer,dx*tiling,dy*tiling).rgb*weight;
     }
     return vec3<f32>(0.);
 }
@@ -93,9 +100,9 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 @else
             let layer_uv=tile/scale;
             if layer.z>0. {
-                color+=textureSampleGrad(layers,tile_sampler,layer_uv,slot,dx/scale,dy/scale).rgb*weight;
+                color+=textureSampleGrad(layers,tile_sampler,repeat_uv(layer_uv),slot,dx/scale,dy/scale).rgb*weight;
             } else {
-                color+=textureSampleGrad(small_layers,tile_sampler,layer_uv,slot,dx/scale,dy/scale).rgb*weight;
+                color+=textureSampleGrad(small_layers,tile_sampler,repeat_uv(layer_uv),slot,dx/scale,dy/scale).rgb*weight;
             }
             rock_weight+=layer.w*weight;
         }
@@ -168,10 +175,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     if detail_fade>0. {
         var sample=vec4<f32>(0.);
         if stone>0. {
-            sample+=stone*textureSampleGrad(micro,micro_sampler,world.xz*1.35,0,px.xz*1.35,py.xz*1.35);
+            sample+=stone*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz*1.35),0,px.xz*1.35,py.xz*1.35);
         }
         if stone<1. {
-            sample+=(1.-stone)*textureSampleGrad(micro,micro_sampler,world.xz*0.86,1,px.xz*0.86,py.xz*0.86);
+            sample+=(1.-stone)*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz*0.86),1,px.xz*0.86,py.xz*0.86);
         }
         roughness=mix(roughness,sample.b,detail_fade);
         occlusion=mix(1.,sample.a,detail_fade);

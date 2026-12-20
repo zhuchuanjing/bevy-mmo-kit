@@ -37,6 +37,13 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
+// 重复采样前缩小坐标范围，避免部分 WebGL2 设备在大坐标上丢失小数精度。
+// 继续使用未取整坐标的梯度，跨周期的 mip 选择保持连续。
+fn repeat_uv(uv: vec2<f32>) -> vec2<f32> {
+    @if(WEBGL2) return fract(uv);
+    @else return uv;
+}
+
 struct GroundProjection {
     position: vec3<f32>,
     dx: vec3<f32>,
@@ -53,17 +60,17 @@ fn ground_projection(position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: 
 
 fn ground_sample(tex: texture_2d_array<f32>, samp: sampler, layer: i32, frequency: vec2<f32>, offset: vec2<f32>, p: GroundProjection) -> vec4<f32> {
     if p.weights.y == 1. {
-        return textureSampleGrad(tex, samp, (p.position.xz + offset) * frequency, layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        return textureSampleGrad(tex, samp, repeat_uv((p.position.xz + offset) * frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     var color = vec4<f32>(0.);
     if p.weights.y > 0. {
-        color += p.weights.y * textureSampleGrad(tex, samp, (p.position.xz + offset) * frequency, layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        color += p.weights.y * textureSampleGrad(tex, samp, repeat_uv((p.position.xz + offset) * frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     if p.weights.x > 0. {
-        color += p.weights.x * textureSampleGrad(tex, samp, (p.position.yz + offset) * frequency, layer, p.dx.yz * frequency, p.dy.yz * frequency);
+        color += p.weights.x * textureSampleGrad(tex, samp, repeat_uv((p.position.yz + offset) * frequency), layer, p.dx.yz * frequency, p.dy.yz * frequency);
     }
     if p.weights.z > 0. {
-        color += p.weights.z * textureSampleGrad(tex, samp, (p.position.xy + offset) * frequency, layer, p.dx.xy * frequency, p.dy.xy * frequency);
+        color += p.weights.z * textureSampleGrad(tex, samp, repeat_uv((p.position.xy + offset) * frequency), layer, p.dx.xy * frequency, p.dy.xy * frequency);
     }
     return color;
 }
