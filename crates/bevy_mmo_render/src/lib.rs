@@ -15,8 +15,6 @@ pub use bevy_mmo_camera::view;
 pub mod shaders;
 pub mod batch;
 #[cfg(feature = "webgl-web")]
-mod webgl_cas;
-#[cfg(feature = "webgl-web")]
 mod webgl_texture;
 
 // 网页端是否使用 WebGL2 后端。WebGL2 走 GLSL 后端：对深度纹理的 textureLoad 无法翻译，

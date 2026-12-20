@@ -39,8 +39,6 @@ impl Plugin for PostPlugin {
         app.init_resource::<Quality>()
             .init_resource::<EffectLevel>()
             .add_systems(PreUpdate, adaptive::measure);
-        #[cfg(feature = "webgl-web")]
-        crate::webgl_cas::install(app);
         #[cfg(target_os = "macos")]
         if std::env::var("BEVY_MMO_MAC_RENDER_QOS").as_deref() == Ok("1") {
             crate::mac_render_qos::install(app);
@@ -214,8 +212,6 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
         Hdr,
         Vignette { intensity: 0.19, radius: 0.82, ..default() },
     ));
-    #[cfg(feature = "webgl-web")]
-    commands.entity(camera).insert(crate::webgl_cas::WebGlCas::default());
     #[cfg(not(feature = "webgl-web"))]
     commands.entity(camera).insert(bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default());
     // 环境光遮蔽与体积雾在 WebGL2 下建不出管线，一并跳过。
