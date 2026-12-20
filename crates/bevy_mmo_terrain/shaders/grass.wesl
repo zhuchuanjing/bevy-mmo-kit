@@ -11,23 +11,25 @@ import bevy_pbr::render::mesh_view_bindings::view;
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_time: Globals;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: vec4<f32>;
-@if(!TREE_CROWN)
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> ground: vec4<f32>;
 
-@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<uniform> contacts:array<vec4<f32>,37>;
+struct GrassMotion {
+    ground: vec4<f32>,
+    contacts: array<vec4<f32>, 37>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> motion: GrassMotion;
 
 // 每个角色的足迹用短胶囊覆盖。先剔除远端，再沿扫过的线段求离根部最近的位置。
 // 沿尾迹衰减，压低草尖，离开后按宿主提供的弹性尾端回起。
 fn brush(root:vec2<f32>,y:f32,flex:f32,start:u32)->vec3<f32>{
-    let bounds=contacts[32];
+    let bounds=motion.contacts[32];
     if flex<=0. || any(root<bounds.xy) || any(root>bounds.zw) {return vec3<f32>(0.);}
     var bias=vec3<f32>(0.);
     for(var j=0u;j<16u;j+=2u){
-        let head=contacts[start+j];
+        let head=motion.contacts[start+j];
         if head.w<=0. {break;}
         let delta=root-head.xz;
         if dot(delta,delta)>49. {continue;}
-        let tail=contacts[start+j+1u];
+        let tail=motion.contacts[start+j+1u];
         let axis=tail.xz-head.xz;
         let t=clamp(dot(delta,axis)/max(0.0001,dot(axis,axis)),0.,1.);
         let away=delta-axis*t;
@@ -58,9 +60,9 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
 // 仅主机位的视线内让叶片侧向分开。地面草从根部弯曲，枝叶沿世界坐标变形。
 @if(LENS_BEND)
 fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
-    let eye=contacts[at];
-    if eye.w==0. || any(abs(contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
-    let actor=contacts[at+1u];
+    let eye=motion.contacts[at];
+    if eye.w==0. || any(abs(motion.contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
+    let actor=motion.contacts[at+1u];
     let h=mix(1.,1.58,actor.w);
     let axis=actor.xyz+vec3<f32>(0.,h,0.)-eye.xyz;
     let v=p-eye.xyz;
@@ -101,7 +103,7 @@ fn vertex(input:Vertex)->VertexOutput{
 }
 @else {
     // 按当前地图的原点与宽深还原根部，避免跨图后风相和斑块尺寸改变。
-    root=(v.uv_b-vec2<f32>(0.,1.))*ground.zw+ground.xy;
+    root=(v.uv_b-vec2<f32>(0.,1.))*motion.ground.zw+motion.ground.xy;
 @if(GRASS_BILLBOARD) {
     let to_camera=view.world_position.xz-root;
     let right=vec2<f32>(to_camera.y,-to_camera.x)*inverseSqrt(max(dot(to_camera,to_camera),0.000001));

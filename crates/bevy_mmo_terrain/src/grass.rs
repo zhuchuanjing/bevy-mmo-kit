@@ -19,7 +19,8 @@ pub struct Grass {
     params: Vec4,
     #[uniform(5)]
     ground: Vec4,
-    #[uniform(9)]
+    // 与地面参数共用绑定，给 WebGL2 的片元管线保留 12 个 UBO 的预算。
+    #[uniform(5)]
     contacts: [Vec4; 37],
     #[texture(8)]
     coverage: Option<Handle<Image>>,
