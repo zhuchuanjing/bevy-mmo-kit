@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "view-batches"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[lib]
+path = "mod.rs"
+
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["bevy_pbr", "bevy_render", "bevy_light"] }
+bevy_mmo_terrain = { path = "../../crates/bevy_mmo_terrain" }
