@@ -1,0 +1,9 @@
+# Wolong Village / 卧龙村
+
+The assets in this directory are licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+
+**Credit** — Wolong Village, Jiang Hun Three Kingdoms (《将魂三国》), [Bevy MMO Kit demo](https://github.com/zhuchuanjing/bevy-mmo-kit/tree/main/bevy_mmo_demo).
+
+This release contains the village terrain, scenery, vegetation, water, lighting, two characters and one horse with their materials, skeletons and idle animations. The runtime export uses enhanced color textures in ASTC and BC7, linear data maps and converted meshes. The demo scales the horse to pony size. When reusing the assets, provide attribution, link the license and indicate any changes.
+
+本目录中的卧龙村地图、男女各一名角色和一匹马及其配套资源按 CC BY 4.0 授权。请注明《将魂三国》卧龙村、上方来源链接和许可，说明所做修改。此授权仅覆盖本目录的资源。演示程序源代码另按 MIT 或 Apache-2.0 许可提供。
