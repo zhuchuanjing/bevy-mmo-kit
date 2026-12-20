@@ -265,6 +265,16 @@ export function createPage(config) {
     // 失败时写进诊断信息：停在哪一步、后端怎么判的。
     let phase = "启动";
     let backendNote = "未完成";
+    let audioBlocked = false;
+    const embedded = window !== window.top;
+    const Audio = globalThis.AudioContext ?? globalThis.webkitAudioContext;
+    const audio = {
+        "跨源隔离": globalThis.crossOriginIsolated === true,
+        SharedArrayBuffer: typeof globalThis.SharedArrayBuffer === "function",
+        "AudioContext.audioWorklet": typeof Audio === "function" && "audioWorklet" in Audio.prototype,
+        AudioWorklet: typeof globalThis.AudioWorklet === "function",
+        AudioWorkletNode: typeof globalThis.AudioWorkletNode === "function",
+    };
     // 实际选中的后端与是否按指定选的：面板里据此给出“改用 WebGL2”或“恢复自动选择”。
     let chosenBackend, backendForced = false;
     let manifest, pendingScene;
@@ -287,7 +297,7 @@ export function createPage(config) {
         stage.hidden = false;
         stage.classList.add("error");
         progress.hidden = true;
-        status.textContent = String(reason) + "。请刷新重试。";
+        status.textContent = String(reason) + (audioBlocked ? "" : "。请刷新重试。");
         transport.closeAll();
         showDiagnostics(reason);
     }
@@ -417,6 +427,17 @@ export function createPage(config) {
                 "border:0;border-radius:3px;font:13px system-ui";
             box.append(swap);
         }
+        let direct = box.querySelector("#diag-direct");
+        if (!direct && audioBlocked && embedded) {
+            direct = document.createElement("a");
+            direct.id = "diag-direct";
+            direct.href = location.href;
+            direct.target = "_blank";
+            direct.rel = "noopener";
+            direct.style.cssText = "align-self:flex-start;padding:4px 14px;background:#b49455;color:#160f0a;border-radius:3px;font:13px system-ui";
+            direct.textContent = "在新标签页打开游戏";
+            box.append(direct);
+        }
         return {box, output, copy, close, swap};
     }
     // refresh 为真时允许重收一遍：手动打开面板要看最新的控制台记录，不能被上一次收集挡住。
@@ -431,6 +452,9 @@ export function createPage(config) {
                 "阶段：" + phase,
                 "失败原因：" + String(reason),
                 "后端判定：" + backendNote,
+                "打开方式：" + (embedded ? "嵌入页面" : "独立页面"),
+                "独立音频环境：" + Object.entries(audio).map(([name, available]) =>
+                    name + "=" + (available ? "有" : "无")).join("，"),
                 "已进入登录场景：" + (readyDone ? "是" : "否"),
                 "启动用时：" + (started ? ((performance.now() - started) / 1000).toFixed(1) + " 秒" : "未开始"),
                 "页面可见性：" + document.visibilityState + "，启动后帧回调 " + frames + " 次",
@@ -880,11 +904,16 @@ void main() {
         started = performance.now();
         armStartupWatchdog();
         requestAnimationFrame(countFrames);
-        showPhase("探测图形后端与读取资源清单");
-        if (requireAudioWorklet && (!crossOriginIsolated || typeof SharedArrayBuffer !== "function" ||
-            typeof AudioWorklet !== "function" || typeof AudioWorkletNode !== "function")) {
-            throw new Error("独立音频线程不可用，请在支持 AudioWorklet 和跨源隔离的浏览器中直接打开游戏页");
+        if (requireAudioWorklet) {
+            const missing = Object.keys(audio).filter(name => !audio[name]);
+            if (missing.length) {
+                showPhase("检查独立音频环境");
+                audioBlocked = true;
+                throw new Error("独立音频线程不可用，缺少 " + missing.join("、") +
+                    (embedded ? "。请在新标签页打开游戏" : "。请在支持这些能力的浏览器中直接打开游戏页"));
+            }
         }
+        showPhase("探测图形后端与读取资源清单");
         const [backend, index] = await Promise.all([
             detectBackend(storageKey),
             fetchFile(versioned(manifestPath)).then(response=>response.json())

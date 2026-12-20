@@ -3,6 +3,73 @@ const assert = require("node:assert/strict");
 const {chromium} = require("playwright");
 const {readFileSync} = require("node:fs");
 
+async function testStartup(browser) {
+    const context = await browser.newContext();
+    const origin = "http://127.0.0.1";
+    const isolatedHeaders = {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "require-corp",
+    };
+    try {
+        await context.route(origin + "/**", async route => {
+            const url = new URL(route.request().url());
+            if (url.pathname === "/parent") {
+                return route.fulfill({contentType: "text/html", body: '<iframe src="/game"></iframe>'});
+            }
+            if (url.pathname === "/game") {
+                const missingNode = url.searchParams.has("missing-node");
+                return route.fulfill({
+                    headers: isolatedHeaders,
+                    contentType: "text/html",
+                    body: `<canvas id="game"></canvas><section><canvas id="cover"></canvas></section>
+                        <div id="stage"><p></p><progress></progress></div>
+                        <script type="module">
+                        import {createPage} from "/page.js";
+                        ${missingNode ? 'Object.defineProperty(window, "AudioWorkletNode", {value: undefined});' : ''}
+                        createPage({requireAudioWorklet: true}).start(() => {});
+                        </script>`,
+                });
+            }
+            if (["/page.js", "/transport.js"].includes(url.pathname)) {
+                return route.fulfill({contentType: "text/javascript", body: readFileSync(__dirname + url.pathname)});
+            }
+            if (url.pathname === "/backend.js") {
+                return route.fulfill({contentType: "text/javascript", body: `
+                    export async function detectBackend() { return {reason: "测试未启用图形后端"}; }
+                    export async function diagnose() { return []; }
+                    export const compileModule = () => {}, forcedBackend = () => {},
+                        rememberBackend = () => {}, wasmName = () => {};`});
+            }
+            return route.fulfill({json: {}});
+        });
+
+        const page = await context.newPage();
+        await page.goto(origin + "/parent");
+        const frame = page.frameLocator("iframe");
+        const independent = frame.getByRole("link", {name: "在新标签页打开游戏"});
+        await independent.waitFor();
+        const embeddedReport = await frame.locator("#diag-text").inputValue();
+        assert.match(embeddedReport, /打开方式：嵌入页面/);
+        assert.match(embeddedReport, /跨源隔离=无，SharedArrayBuffer=无/);
+        assert.equal(await independent.getAttribute("target"), "_blank");
+        const direct = await context.newPage();
+        await direct.goto(await independent.getAttribute("href"));
+        const directReport = direct.locator("#diag-text");
+        await direct.waitForFunction(() => document.querySelector("#diag-text")?.value.includes("已进入登录场景"));
+        assert.match(await directReport.inputValue(), /探测图形后端与读取资源清单/);
+        assert.equal(await direct.evaluate(() => crossOriginIsolated), true);
+
+        await direct.goto(origin + "/game?missing-node");
+        await direct.waitForFunction(() => document.querySelector("#diag-text")?.value.includes("已进入登录场景"));
+        const missing = await directReport.inputValue();
+        assert.match(missing, /独立音频线程不可用，缺少 AudioWorkletNode。/);
+        assert.match(missing, /打开方式：独立页面/);
+        assert.match(missing, /跨源隔离=有，SharedArrayBuffer=有/);
+    } finally {
+        await context.close();
+    }
+}
+
 async function test(browser, input) {
     const page = await browser.newPage({hasTouch: input === "touch"});
     const errors = [];
@@ -72,5 +139,6 @@ async function test(browser, input) {
         args:["--autoplay-policy=document-user-activation-required"]});
     try {
         for (const input of ["mouse", "keyboard", "touch"]) await test(browser, input);
+        await testStartup(browser);
     } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});
