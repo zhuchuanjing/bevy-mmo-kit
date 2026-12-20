@@ -219,7 +219,7 @@ pub struct EnvironmentFrame(pub Option<Frame>);
 
 impl EnvironmentFrame {
     pub fn ground_material(&self) -> Vec4 {
-        self.0.map_or(Vec4::ZERO, |frame| Vec4::new(frame.ground.x, frame.ground.y, frame.weather.y, 0.))
+        self.0.map_or(Vec4::ZERO, |frame| Vec4::new(frame.ground.x.max(0.12 * frame.weather.y), frame.ground.y, frame.weather.y, 0.))
     }
 }
 
@@ -287,9 +287,9 @@ pub fn render(
     } else {
         Color::linear_rgb(0.54, 0.67, 1.)
     };
-    light.illuminance = baseline.1 * (frame.sun.y.max(0.).sqrt() * overcast + moonlight * 0.018);
-    ambient.color = Color::linear_rgb(0.43 + day * 0.57, 0.56 + day * 0.44, 1.);
-    ambient.brightness = baseline.4 * (0.20 + 0.80 * day) * (0.67 + 0.33 * overcast);
+    light.illuminance = baseline.1 * (frame.sun.y.max(0.).sqrt() * overcast + moonlight * 0.031 * overcast);
+    ambient.color = Color::linear_rgb(0.49 + day * 0.51, 0.64 + day * 0.36, 1.);
+    ambient.brightness = baseline.4 * (0.34 + 0.66 * day) * (0.67 + 0.33 * overcast);
     if let Some((_, handle)) = sky_entities.iter().next() {
         if let Some(mut material) = skies.get_mut(&handle.0) { *material = frame.sky_material(); }
     } else {
@@ -320,8 +320,12 @@ pub fn apply_fog(
 ) {
     let fog = frame.0.map_or(0., |frame| frame.weather.z);
     let [r, g, b, start, end] = baseline.0;
+    // 保留各地图区域雾差异。夜间让风景与动态天空共用冷色，雨雾不再把远景抬到日间亮度。
+    let day = frame.0.map_or(1., |frame| frame.daylight());
+    let tint = Vec3::new(0.09, 0.13, 0.24).lerp(Vec3::ONE, day);
+    let color = Vec3::new(r, g, b).lerp(Vec3::new(0.64, 0.69, 0.74), fog) * tint;
     for mut view in &mut views {
-        view.color = Color::srgb(r.lerp(0.64, fog), g.lerp(0.69, fog), b.lerp(0.74, fog));
+        view.color = Color::srgb(color.x, color.y, color.z);
         view.falloff = bevy::pbr::FogFalloff::Linear { start: start.lerp(2., fog), end: end.lerp(36., fog) };
     }
 }

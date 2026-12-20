@@ -199,6 +199,12 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     color*=min(lights.ambient_color.rgb/80.,vec3<f32>(1.));
 @if(!VERTEX_UVS_B) {
     let rim=pow(clamp(1.-abs(dot(N,V)),0.,1.),2.);
+    // 环境系统从日光到月光逐渐降低红蓝比。只在角色材质补柔光，不改变地表和建筑。
+    // 沿视线和上半球提亮面部与衣料，保留原有明暗分区，高光和技能描边由后续逻辑处理。
+    let sky=lights.ambient_color.rgb;
+    let night=1.-smoothstep(0.51,0.97,sky.r/max(sky.b,0.001));
+    let fill=0.46+0.54*saturate(dot(N,V)*0.78+0.36*N.y+0.22);
+    color+=night*(tex.rgb*vec3<f32>(0.27,0.245,0.207)*fill+sqrt(max(tex.rgb,vec3<f32>(0.)))*vec3<f32>(0.048,0.077,0.135)*rim);
     if tint.w>0. {color=color*tint.rgb+tint.rgb*tint.w*(rim+0.04);}
     color+=params.w*vec3<f32>(1.,0.71,0.22)*(rim+0.075);
 }

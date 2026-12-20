@@ -12,26 +12,34 @@ struct Drop {
 }
 @vertex
 fn vertex(v: Vertex) -> Drop {
-    let box_size = vec3<f32>(28., 21., 28.);
     let time = rain.motion.x;
     let rain_amount = rain.volume.w;
     let snow_amount = rain.motion.z;
-    let flake = fract(v.position.z * 719.) * (rain_amount + snow_amount) < snow_amount;
-    let intensity = select(rain_amount, snow_amount, flake);
-    let speed = select(vec3<f32>(2.25, -17.5, 0.75),
+    let layer = floor(v.position.y);
+    // 雨势增强时加密镜头附近的雨丝，保留原有远层和飘雪的覆盖范围。
+    let side = select(select(28., 15., layer > 0.), 10., layer > 1.);
+    let box_size = vec3<f32>(side, 21., side);
+    let grain = fract(v.position.y);
+    let weight = select(select(1., smoothstep(0.49, 0.77, rain_amount), layer > 0.), smoothstep(0.77, 1., rain_amount), layer > 1.);
+    let flake = layer < 1. && fract(v.position.z * 719.) * (rain_amount + snow_amount) < snow_amount;
+    let intensity = select(rain_amount * weight, snow_amount, flake);
+    if intensity <= 0. {
+        return Drop(vec4<f32>(2., 2., 2., 1.), v.uv, 0., 0.);
+    }
+    let speed = select(vec3<f32>(2.25 + 1.75 * layer, -15.5 - 3.0 * layer, 1.25),
         vec3<f32>(box_size.x / 56., -box_size.y / 14., box_size.z / 84.), flake);
     let drift = select(vec3<f32>(0.), vec3<f32>(
-        0.38 * sin(time * 1.6 + v.position.x * 36.), 0.,
-        0.30 * cos(time * 1.2 + v.position.z * 51.)), flake);
+        0.54 * sin(time * 1.6 + v.position.x * 36.), 0.,
+        0.45 * cos(time * 1.2 + v.position.z * 51.)), flake);
     let cell = fract(v.position + (speed * time + drift - rain.volume.xyz) / box_size + 0.5);
     let offset = (cell - 0.5) * box_size;
     let point = rain.volume.xyz + offset;
     let direction = normalize(speed);
     let billboard = normalize(cross(direction, view.world_position.xyz - point) + vec3<f32>(0.00001));
-    let size = mix(0.028, 0.125, v.position.y);
+    let size = mix(0.028, 0.125, grain);
     let snow_corner = point + vec3<f32>(0., 1., 0.) * ((v.uv.y - 0.5) * size)
         + billboard * ((v.uv.x - 0.5) * size);
-    let rain_corner = point + direction * (v.uv.y * 0.54) + billboard * ((v.uv.x - 0.5) * 0.025);
+    let rain_corner = point + direction * (v.uv.y * mix(0.33, 0.72, grain)) + billboard * ((v.uv.x - 0.5) * mix(0.014, 0.035, grain));
     let corner = select(rain_corner, snow_corner, flake);
     var out: Drop;
     out.position = view.clip_from_world * vec4<f32>(corner, 1.);
@@ -48,5 +56,5 @@ fn fragment(in: Drop) -> @location(0) vec4<f32> {
     let streak = (1. - abs(in.uv.x * 2. - 1.)) * sin(in.uv.y * 3.141593);
     let flake = 1. - smoothstep(0.13, 0.47, distance(in.uv, vec2<f32>(0.5)));
     let tint = mix(vec3<f32>(0.45, 0.56, 0.72), vec3<f32>(0.85, 0.91, 1.), in.flake);
-    return vec4<f32>(tint * rain.motion.y, mix(streak * 0.57, flake * 0.92, in.flake) * in.opacity);
+    return vec4<f32>(tint * (0.29 + 0.71 * rain.motion.y), mix(streak * 0.78, flake * 0.96, in.flake) * in.opacity);
 }

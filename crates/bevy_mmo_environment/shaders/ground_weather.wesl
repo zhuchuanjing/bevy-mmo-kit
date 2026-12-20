@@ -19,6 +19,26 @@ fn noise(p: vec2<f32>) -> f32 {
         mix(hash(cell + vec2<f32>(0., 1.)), hash(cell + vec2<f32>(1.)), f.x), f.y);
 }
 
+// 每次撞击都重选落点。中心短促飞溅，波峰和随后两圈衰减的波纹向外传播。
+// 局部坐标留出传播半径，涟漪不会被格子的边界截断。
+fn strike(p: vec2<f32>, clock: f32, rate: f32) -> vec4<f32> {
+    let cell = floor(p);
+    let time = clock * rate + hash(cell);
+    let burst = cell + vec2<f32>(floor(time) * 0.73, 19.);
+    let age = fract(time);
+    let center = 0.32 + 0.36 * vec2<f32>(hash(burst), hash(burst.yx + 3.7));
+    let v = fract(p) - center;
+    let r = length(v);
+    let front = 0.30 * sqrt(age);
+    let radial = r - front;
+    let life = (1. - smoothstep(0.12, 1., age)) * (1. - smoothstep(0.28, 0.32, r));
+    let crest = life * (1. - smoothstep(0.008, 0.041, abs(radial)));
+    let wake = life * (1. - smoothstep(0.019, 0.14, abs(radial + 0.034)));
+    let slope = sin(radial * 92.) * (0.22 * crest + 0.12 * wake);
+    let splash = (1. - smoothstep(0.01, 0.09, r)) * (1. - smoothstep(0., 0.19, age));
+    return vec4<f32>(v / max(0.025, r) * slope, crest, splash);
+}
+
 fn ground_surface(
     color: vec3<f32>, normal: vec3<f32>, roughness: f32, position: vec3<f32>,
     up: f32, stone: f32, distance: f32, weather: vec3<f32>, clock: f32,
@@ -33,27 +53,49 @@ fn ground_surface_with_mask(
 ) -> GroundSurface {
     let p = position.xz;
     let drainage = noise(p * 0.41) * 0.68 + noise(p * 1.77) * 0.32;
-    let puddle = smoothstep(0.61, 0.94, up) * smoothstep(0.57, 0.80, weather.x - 0.35 * drainage);
+    let rain = weather.z;
+    let storm = smoothstep(0.74, 1., rain);
+    let downpour = smoothstep(0.38, 0.85, rain);
+    // 雨刚落下时石板先有水光。平缓处按湿度积水，坡面只保留流动水膜。
+    let moisture = max(weather.x, rain * (0.38 + 0.17 * stone));
+    let pool = moisture + 0.13 * downpour + 0.07 * stone - 0.53 * drainage;
+    let puddle = smoothstep(0.946, 0.998, up) * smoothstep(0.36, 0.78, pool);
     let hold = smoothstep(0.42, 0.96, up);
     let resistance = 0.12 + 0.72 * drainage + 0.09 * stone;
     let snow_depth = (1.50 * weather.y + 0.12 * snow_map.y) * hold;
     let snow = smoothstep(resistance - 0.055, resistance + 0.065, snow_depth) * smoothstep(0.015, 0.09, weather.y);
-    let film = saturate(puddle + weather.x * (0.14 + 0.21 * stone)) * (1. - snow);
-    let wet = color * mix(vec3<f32>(1.), mix(vec3<f32>(0.56, 0.62, 0.67), vec3<f32>(0.75, 0.79, 0.81), stone), weather.x * (1. - snow));
+    let film = saturate(puddle + moisture * (0.14 + 0.21 * stone)) * (1. - snow);
+    var wet = color * mix(vec3<f32>(1.), mix(vec3<f32>(0.56, 0.62, 0.67), vec3<f32>(0.75, 0.79, 0.81), stone), moisture * (1. - snow));
     let grain = mix(0.88, 1., mix(0.5, snow_map.x, 1. - smoothstep(7., 24., distance)));
     let snow_color = vec3<f32>(0.91, 0.94, 0.97) * grain;
     var detail = normalize(mix(normal, vec3<f32>(0., 1., 0.), puddle * 0.6 + snow * 0.24));
-    if weather.z > 0. && puddle > 0. && distance < 18. {
-        let cell = floor(p * 2.5);
-        let seed = hash(cell);
-        let offset = vec2<f32>(seed, hash(cell + vec2<f32>(3., 7.))) * 0.3 + 0.35;
-        let delta = fract(p * 2.5) - offset;
-        let radius = length(delta);
-        let age = fract(clock * (1.15 + seed * 0.6) + seed);
-        let ring = (1. - smoothstep(0.01, 0.085, abs(radius - age * 0.37))) * (1. - age);
-        let amplitude = ring * puddle * weather.z * (1. - smoothstep(6., 18., distance));
-        let ripple = delta / max(0.04, radius) * sin((radius - age * 0.37) * 62.) * amplitude * 0.32;
-        detail = normalize(detail + vec3<f32>(ripple.x, 0., ripple.y));
+    if rain > 0. && distance < 24. && snow < 1. {
+        let fade = (1. - smoothstep(8., 24., distance)) * (1. - snow);
+        let open_water = mix(0.15, 1., puddle);
+        let first = strike(p * 2.3, clock, 1.48);
+        var drops = first * rain;
+        if downpour > 0. {
+            let crossed = vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+            let second = strike(crossed * 3.8, clock, 2.28);
+            let slope = vec2<f32>(dot(second.xy, vec2<f32>(0.8, 0.6)), dot(second.xy, vec2<f32>(-0.6, 0.8)));
+            drops += vec4<f32>(slope, second.zw) * downpour;
+        }
+        if storm > 0. && distance < 12. {
+            drops += strike(p * 6.4, clock, 3.1) * storm * (1. - smoothstep(5., 12., distance));
+        }
+        let flow = downpour * (1. - smoothstep(0.951, 0.997, up)) * smoothstep(0.25, 0.80, up);
+        var runoff = vec2<f32>(0.);
+        if flow > 0. {
+            // 等高线向低处移动，局部凹槽会聚水，坡面不画一整片静止水洼。
+            let stream = noise(p * 3.7) * 0.67 + 0.33 * drainage;
+            let wave = sin(position.y * 36. + clock * 8. + stream * 15.);
+            runoff = normal.xz * (wave * flow * smoothstep(0.37, 0.72, stream) * 0.48);
+            wet *= 1. - 0.19 * stream * flow * fade;
+        }
+        let slope = (drops.xy * open_water + runoff) * fade;
+        detail = normalize(detail + vec3<f32>(slope.x, 0., slope.y));
+        let glint = (0.115 * drops.z * open_water + 0.56 * drops.w) * fade;
+        wet += vec3<f32>(0.67, 0.83, 1.) * glint;
     }
     return GroundSurface(
         mix(wet, snow_color, snow),

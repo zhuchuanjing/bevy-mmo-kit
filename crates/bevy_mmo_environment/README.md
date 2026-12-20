@@ -8,6 +8,8 @@ Add `shaders::ShaderPlugin` after Bevy's default plugins. Accept the current map
 grains. The terrain and scene shaders combine it with slope, surface texture and
 foliage coverage so roofs, branches, grass and ground accumulate snow differently.
 
+The embedded night sky places a procedural Milky Way, dust lanes and star fields in the rotating celestial frame. The stylized moon keeps the supplied direction and phase, with a wider disc, mottled highlands and a phase-dependent halo. Cloud cover and fog attenuate the emission. Rain and snow change the cloud shading. Ground materials use the same frame for wet stone, puddles, expanding impact rings and runoff on slopes. Stronger rainfall adds streaks and overlapping impacts. Wetness outlasts the rain according to the ground state supplied by the host.
+
 The crate archive includes C# source files under `managed/` for authoritative .NET services. `WorldClock` samples a supplied anchor and rate. `CelestialSky` evaluates the Sun, Moon and star reference directions for a time and location. `WeatherPlan` samples seasonal precipitation and its effect on the ground from the supplied climate and seed. The game supplies climate, map and scene data, player messages, persistence, and time zone.
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.

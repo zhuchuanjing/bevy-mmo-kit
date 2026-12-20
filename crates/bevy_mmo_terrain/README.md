@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.7"
+bevy_mmo_terrain = "0.1.8"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`

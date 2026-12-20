@@ -33,7 +33,7 @@ impl Frame {
             moon: self.moon.extend(self.moon_phase),
             pole: self.pole.extend(self.weather.x),
             meridian: self.meridian.extend(self.weather.z),
-            cloud_time: Vec4::new(self.game_seconds.rem_euclid(86400.) as f32 / 86400., 0., 0., 0.),
+            cloud_time: Vec4::new(self.game_seconds.rem_euclid(86400.) as f32 / 86400., self.weather.y, self.weather.w, 0.),
         }
     }
 }
@@ -95,15 +95,16 @@ impl Material for EnvironmentRain {
 
 pub fn rain_mesh(meshes: &mut Assets<Mesh>, material: Handle<EnvironmentRain>) -> impl Bundle {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    let mut seeds = Vec::with_capacity(768 * 6);
-    let mut corners = Vec::with_capacity(768 * 6);
+    let mut seeds = Vec::with_capacity(2304 * 6);
+    let mut corners = Vec::with_capacity(2304 * 6);
     let mut hash = 29_u32;
     let mut roll = || {
         hash = hash.wrapping_mul(1664525).wrapping_add(1013904223);
         (hash >> 8) as f32 / 16777216.
     };
-    for _ in 0..768 {
-        let seed = [roll(), roll(), roll()];
+    // 额外两层仅在强降雨时显示。整数部分是雨层，分数部分保留原始随机坐标。
+    for i in 0..2304 {
+        let seed = [roll(), roll() + (i / 768) as f32, roll()];
         for corner in [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]] {
             seeds.push(seed);
             corners.push(corner);
