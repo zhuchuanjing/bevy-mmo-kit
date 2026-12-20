@@ -66,7 +66,7 @@ fn source(sound: Sound) -> AudioSource {
             }
             Insects => 0.17 * (TAU * t * 4150.).sin() * (TAU * t * 28.).sin().max(0.) * (TAU * t * 1.43).sin().max(0.) * (0.65 + 0.3 * (phase * 3.).cos()),
             Step(hoof, snow) => {
-                let hit = if hoof { 0.75 * (TAU * t * (184. - 230. * t)).sin() + 0.24 * white } else { 0.92 * lo + 0.26 * mid };
+                let hit = if hoof { 0.75 * (TAU * t * (184. - 230. * t)).sin() + 0.12 * white } else { 0.92 * lo + 0.26 * mid };
                 let crunch = if snow { 0.68 * (white - mid) * (0.54 + 0.4 * (370. * t).cos()) } else { 0.14 * mid };
                 hit * (-t * if hoof { 36. } else { 23. }).exp() * if snow { 0.54 } else { 1. } + crunch * (-t * 14.).exp()
             }
@@ -165,7 +165,7 @@ impl Outdoor<'_, '_> {
         let foot = mix.stride.map(|p| (mix.mounted, p.rem_euclid(1.) >= 0.5));
         if foot.is_some() && foot != self.state.foot && mix.effects > 0. {
             let snow = frame.is_some_and(|f| f.ground.y > 0.13 || f.weather.w > 0.28);
-            self.start(Step(mix.mounted, snow), if mix.mounted { 0.33 } else { 0.29 }, false, &mix);
+            self.start(Step(mix.mounted, snow), if mix.mounted { 0.105 } else { 0.29 }, false, &mix);
         }
         self.state.foot = foot;
     }
