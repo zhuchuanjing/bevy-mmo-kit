@@ -1,5 +1,7 @@
 //! 通用插件、资源及各模块的统一入口。
 
+pub mod trail;
+pub mod ambience;
 pub use bevy_mmo_audio::{audio, audio_play, audio_scene};
 pub use bevy_mmo_avatar::{locomotion, motion, role_preview, role_sphere, skin, toon};
 pub use bevy_mmo_camera::{camera, camera_probe, view};

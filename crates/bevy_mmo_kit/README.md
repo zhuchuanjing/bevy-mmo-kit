@@ -29,3 +29,13 @@ Send the switch index and its value through the normal gate change method.
 The server keeps animation time and collision selection local to each room.
 Run `dotnet run --project tests/NavigationGrid.csproj` to check the grid
 during playback, after a pause and in a second room.
+
+### Outdoor scenes
+
+Use `trail::itinerary` with game-supplied destinations and the current ground grid.
+It returns player navigation nodes in travel order or the first unreachable objective.
+`joint_position` transforms the sampled saddle joint through the skeleton and
+`tour_eye` probes alternate viewing angles when the camera is squeezed against a wall.
+Feed `ambience::Outdoor` an environment frame, the scene volume and a normalized stride phase.
+It handles wind, rain, thunder, snow, birds, insects, footsteps and hoofbeats.
+Regional music stays with `audio_scene::SceneAudio`.
