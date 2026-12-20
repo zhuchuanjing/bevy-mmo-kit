@@ -75,15 +75,30 @@ pub struct ScenePack {
     pub models: Models,
 }
 
+#[derive(Deserialize)]
+struct Manifest {
+    #[serde(default)]
+    mesh_ground: bool,
+    #[serde(flatten)]
+    map: Map,
+}
+
 impl ScenePack {
+    /// 地面由场景网格承载，保留高度与碰撞查询，不创建分层地表材质。
+    pub fn mesh_ground(&self) -> bool {
+        self.map.scales.is_empty()
+    }
+
     /// 读取并校验场景包。`online` 时一并读取模型支撑面，离线预览不带。
     pub fn load(prefix: &str, scene: &str, online: bool, files: &impl Files) -> io::Result<Self> {
-        let map: Map = serde_json::from_slice(&files.read(prefix, "map.json")?).map_err(io::Error::other)?;
+        let Manifest { mesh_ground, map } = serde_json::from_slice(&files.read(prefix, "map.json")?).map_err(io::Error::other)?;
         let layout = &map.layout;
         if layout.grid.iter().any(|&n| !(2..=4097).contains(&n))
             || layout.size.iter().any(|&n| !n.is_finite() || n <= 0.)
             || layout.origin.iter().any(|n| !n.is_finite())
-            || !(1..=MAX_TERRAIN_LAYERS).contains(&map.scales.len())
+            || mesh_ground != map.scales.is_empty()
+            || map.scales.len() > MAX_TERRAIN_LAYERS
+            || mesh_ground && !map.batches.iter().any(|b| b.water.is_none() && b.vertices >= 3 && b.indices >= 3)
             || map.scales.iter().any(|&n| !n.is_finite() || n <= 0.)
             || map.scales_y.as_ref().is_some_and(|scales| scales.len() != map.scales.len() || scales.iter().any(|&n| !n.is_finite() || n <= 0.))
         {
@@ -99,11 +114,17 @@ impl ScenePack {
         }
         // 地物网格在生成场景时逐批读取并校验，批头决定顶点步长与索引宽度，
         // 这里不再按固定步长推算总长度。
-        let (dir, file) = files.ground(prefix);
-        files.size(&dir, &file)?;
-        for file in ["weights.png", "land_light.png", "prop_light.png"] {
-            files.size(prefix, file)?;
+        if mesh_ground {
+            if files.size(prefix, "scenery.bin")? == 0 {
+                return Err(io::Error::other(format!("场景 {scene} 缺少地面网格数据")));
+            }
+        } else {
+            let (dir, file) = files.ground(prefix);
+            files.size(&dir, &file)?;
+            files.size(prefix, "weights.png")?;
+            files.size(prefix, "land_light.png")?;
         }
+        files.size(prefix, "prop_light.png")?;
         let models = if online {
             let grid = layout.size.map(|n| (n * 2.) as usize);
             Models::read(&files.read(prefix, "walls.bin")?, &files.read(prefix, "surfaces.bin")?, grid)?
@@ -216,6 +237,35 @@ mod tests {
         files.0.remove("scene/land_light.png");
         let error = ScenePack::load("scene", "测试", false, &files).err().expect("缺少地物光照图应报错");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn mesh_ground_requires_an_explicit_manifest_and_real_geometry() {
+        let mut files = pack([2, 2], [10., 10.], &[1., 2., 3., 4.]);
+        let mut json: serde_json::Value = serde_json::from_slice(&files.0["scene/map.json"]).unwrap();
+        let load = |files: &mut Memory, manifest: &serde_json::Value| {
+            files.0.insert("scene/map.json".into(), serde_json::to_vec(manifest).unwrap());
+            ScenePack::load("scene", "网格地面", false, files)
+        };
+        json["mesh_ground"] = true.into();
+        assert!(load(&mut files, &json).is_err());
+        json["scales"] = serde_json::json!([]);
+        assert!(load(&mut files, &json).is_err());
+        json["batches"] = serde_json::json!([{"mode":"opaque","texture":1,"vertices":3,"indices":3}]);
+        for name in ["ground.png", "land_light.png", "weights.png"] {
+            files.0.remove(&format!("scene/{name}"));
+        }
+        assert!(load(&mut files, &json).is_err());
+        files.0.insert("scene/scenery.bin".into(), vec![1; 96]);
+        let scene = load(&mut files, &json).unwrap();
+        assert!(scene.mesh_ground());
+        assert_eq!(scene.height(scene.min()), 1.);
+        assert!(ScenePack::load("scene", "网格地面", true, &files).is_err());
+        json["mesh_ground"] = false.into();
+        assert!(load(&mut files, &json).is_err());
+        json["mesh_ground"] = true.into();
+        files.0.remove("scene/prop_light.png");
+        assert!(load(&mut files, &json).is_err());
     }
 
     #[test]

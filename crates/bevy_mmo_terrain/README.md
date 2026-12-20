@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.3"
+bevy_mmo_terrain = "0.1.5"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`
@@ -26,6 +26,14 @@ for wet ground, puddle ripples and snow cover on terrain, foliage and scenery. U
 materials. `scene::scenery_snow` applies the same simulated snow level to grass
 tips, tree crowns and upward-facing scenery. The shared linear `SnowMask`
 modulates grain and coverage while each material keeps its own alpha and maps.
+
+## Mesh floors
+
+For a floor built from scenery meshes, set `"mesh_ground": true` and `"scales": []`
+in the scene manifest. Supply the height field, scenery batches, geometry and prop
+lightmap. Online packs still require walls and support surfaces. Check
+`ScenePack::mesh_ground()` before creating a layered terrain material. The default
+format continues to require one to sixteen layers, weights and ground lighting.
 
 ## License
 
