@@ -97,6 +97,32 @@ pub fn orbit(cam: &mut Orbit, input: OrbitInput, keys: &ButtonInput<KeyCode>, tu
     }
 }
 
+/// 从当前轨道绕角色一圈。正面推近，同时抬高注视点，结束时恢复原距离、俯仰与高度。
+/// 返回临时轨道，不修改玩家选择的跟随参数。遮挡仍由调用方的场景探针处理。
+pub fn portrait(base: Orbit, height: f32, progress: f32) -> (Orbit, f32) {
+    let u = progress.clamp(0., 1.);
+    if u == 0. || u == 1. { return (base, height); }
+    let angle = std::f32::consts::TAU * u * u * (3. - 2. * u);
+    let close = (0.5 - 0.5 * angle.cos()).powi(2);
+    let lens = Orbit {
+        yaw: base.yaw + angle,
+        pitch: base.pitch.lerp(0.055, close),
+        distance: base.distance.lerp(1.36, close),
+    };
+    (lens, height.lerp(1.38, close))
+}
+
+#[test]
+fn portrait_returns_to_the_chosen_orbit() {
+    let base = Orbit { yaw: 1.13, pitch: 0.46, distance: 9. };
+    for t in [-1., 0., 1., 2.] {
+        assert_eq!(portrait(base, 1.6, t), (base, 1.6));
+    }
+    let (lens, height) = portrait(base, 1.6, 0.5);
+    assert!((lens.distance - 1.36).abs() < 1e-5 && (height - 1.38).abs() < 1e-5);
+    assert!((lens.yaw - base.yaw - std::f32::consts::PI).abs() < 1e-5);
+}
+
 /// 镜头相对注视点的偏移：偏航绕 Y 轴，俯仰向下为正。
 pub fn offset(yaw: f32, pitch: f32, distance: f32) -> Vec3 {
     Quat::from_euler(EulerRot::YXZ, yaw, -pitch, 0.) * Vec3::Z * distance
