@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_terrain = "0.1.5"
+bevy_mmo_terrain = "0.1.7"
 ```
 
 Enable `ground-weather` and install `bevy_mmo_environment::shaders::ShaderPlugin`
@@ -53,3 +53,13 @@ for camera meshes already expressed in world space.
 Each primary gate still owns a disjoint set of cells. Include all cells
 that change in either configuration. Bake the static geometry removal list
 over both configurations. Existing gates omit both optional fields.
+
+## Route replay
+
+Run `cargo run --release -p bevy_mmo_terrain --example route_replay -- queries.txt paths.bin 5` with one request per line. Separate these eight fields with spaces.
+
+```text
+grid-file directed start-x start-z target-x target-z range corner-clearance
+```
+
+Grid paths are relative to the query file. Set `directed` to 0 for the player grid or 1 for directional portals. Coordinates and distances are in metres. The example loads all grids once, warms up once, then measures each query in the supplied order. Compare the output files byte for byte across builds. Each request writes a little-endian u32 node count followed by the returned pairs of little-endian f32 coordinates, including zero-length paths.

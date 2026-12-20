@@ -7,9 +7,48 @@ type Point = [f32; 2];
 #[derive(Default)]
 struct Search {
     nodes: Vec<(u32, u32)>,
-    touched: Vec<usize>,
-    queue: BinaryHeap<Reverse<(usize, usize, usize)>>,
+    touched: Vec<u32>,
+    queue: Frontier,
 }
+
+// 八方向距离满足三角不等式。每扩展一条代价为 10 或 14 的边，
+// f = g + h 只会增加 0 到 28 的偶数。15 个循环桶刚好覆盖全部待选分值。
+const BUCKETS: usize = 15;
+#[derive(Default)]
+struct Frontier {
+    score: usize,
+    buckets: [BinaryHeap<Reverse<u64>>; BUCKETS],
+}
+
+impl Frontier {
+    fn reset(&mut self, score: usize) {
+        for bucket in &mut self.buckets {
+            bucket.clear();
+        }
+        self.score = score;
+    }
+
+    fn push(&mut self, score: usize, remaining: usize, cell: usize) {
+        debug_assert!(score >= self.score && score - self.score <= 28 && score % 2 == 0);
+        // 同分时按剩余距离、格编号升序，保持原来的逐点路线。
+        // 地图最大 8192 × 8192 个半米格，两项均能以 32 位表示。
+        let entry = (remaining as u64) << 32 | cell as u64;
+        self.buckets[score / 2 % BUCKETS].push(Reverse(entry));
+    }
+
+    // 返回已走代价和格编号，调用方照常跳过后来已被更短路线替代的记录。
+    fn pop(&mut self) -> Option<(usize, usize)> {
+        for _ in 0..BUCKETS {
+            if let Some(Reverse(entry)) = self.buckets[self.score / 2 % BUCKETS].pop() {
+                let cost = self.score - (entry >> 32) as usize;
+                return Some((cost, entry as u32 as usize));
+            }
+            self.score += 2;
+        }
+        None
+    }
+}
+
 thread_local! { static SEARCH: RefCell<Search> = RefCell::default(); }
 
 #[derive(Clone, Copy)]
@@ -98,9 +137,11 @@ impl<'a> Grid<'a> {
             (v.next_up() - v) as f64
         };
         let tolerance = if SMOOTH { 2. * ((spacing(0) + corner_clearance) * dz + (spacing(1) + corner_clearance) * dx) } else { 0. };
+        let mut left_x = (i / self.stride).abs_diff(end / self.stride);
+        let mut left_z = (i % self.stride).abs_diff(end % self.stride);
         while i != end {
-            let cross_x = i / self.stride != end / self.stride;
-            let cross_z = i % self.stride != end % self.stride;
+            let cross_x = left_x != 0;
+            let cross_z = left_z != 0;
             let step_x = cross_x && (!cross_z || x * dz <= z * dx);
             let step_z = cross_z && (!cross_x || z * dx <= x * dz);
             if SMOOTH && cross_x && cross_z && step_x != step_z && (x * dz - z * dx).abs() <= tolerance {
@@ -113,10 +154,12 @@ impl<'a> Grid<'a> {
             let mut j = i;
             if step_x {
                 j = j.wrapping_add_signed(sx);
+                left_x -= 1;
                 x += 1.;
             }
             if step_z {
                 j = j.wrapping_add_signed(sz);
+                left_z -= 1;
                 z += 1.;
             }
             if step_x && step_z {
@@ -202,9 +245,8 @@ impl<'a> Grid<'a> {
     fn search(&self, a: Point, b: Point, start: usize, goal: usize, range: f32, corner_clearance: f64, search: &mut Search) -> Vec<Point> {
         let Search { nodes, touched, queue } = search;
         for i in touched.drain(..) {
-            nodes[i].0 = u32::MAX;
+            nodes[i as usize].0 = u32::MAX;
         }
-        queue.clear();
         if nodes.len() < self.cells.len() {
             nodes.resize(self.cells.len(), (u32::MAX, 0));
         }
@@ -214,15 +256,19 @@ impl<'a> Grid<'a> {
             10 * x.max(z) + 4 * x.min(z)
         };
         nodes[start] = (0, start as u32);
-        touched.push(start);
-        queue.push(Reverse((h(start), h(start), start)));
-        while let Some(Reverse((f, remaining, i))) = queue.pop() {
-            let cost = f - remaining;
+        touched.push(start as u32);
+        let distance = h(start);
+        queue.reset(distance);
+        queue.push(distance, distance, start);
+        while let Some((cost, i)) = queue.pop() {
             if nodes[i].0 as usize != cost {
                 continue;
             }
             let p = self.center(i);
-            if i == goal || range > 0. && (p[0] - b[0]).hypot(p[1] - b[1]) < range {
+            let dx = p[0] - b[0];
+            let dz = p[1] - b[1];
+            // 方框只排除确定超出半径的格子，临界处沿用原来的 hypot 和严格小于。
+            if i == goal || dx.abs() < range && dz.abs() < range && dx.hypot(dz) < range {
                 let mut line = vec![if i == goal { b } else { p }];
                 let mut j = i;
                 let mut last = line[0];
@@ -238,13 +284,16 @@ impl<'a> Grid<'a> {
                 return line;
             }
             let stride = self.stride as isize;
+            let col = i % self.stride;
+            let first = if col == 0 { 0 } else { -1 };
+            let last = if col + 1 == self.stride { 0 } else { 1 };
             for dx in [-stride, 0, stride] {
                 let Some(x) = i.checked_add_signed(dx).filter(|&x| x < self.cells.len()) else { continue };
-                for dz in [-1, 0, 1] {
+                for dz in first..=last {
                     if dx == 0 && dz == 0 {
                         continue;
                     }
-                    let Some(z) = i.checked_add_signed(dz).filter(|z| z / self.stride == i / self.stride) else { continue };
+                    let z = i.wrapping_add_signed(dz);
                     let j = x.wrapping_add_signed(dz);
                     let diagonal = dx != 0 && dz != 0;
                     let g = cost + if diagonal { 14 } else { 10 };
@@ -255,10 +304,11 @@ impl<'a> Grid<'a> {
                         continue;
                     }
                     if nodes[j].0 == u32::MAX {
-                        touched.push(j);
+                        touched.push(j as u32);
                     }
                     nodes[j] = (g as u32, i as u32);
-                    queue.push(Reverse((g + h(j), h(j), j)));
+                    let distance = h(j);
+                    queue.push(g + distance, distance, j);
                 }
             }
         }
@@ -331,5 +381,56 @@ mod tests {
         assert!(!player.clear([0., 0.], [0., 1.]));
         assert!(!player.clear([0., 1.], [0., 0.]));
         assert!(Grid::read(&[0; 8], 1, 0, 0, false).is_none());
+    }
+
+    #[test]
+    fn frontier_matches_total_order_across_wrap_and_reset() {
+        let mut frontier = Frontier::default();
+        let mut reference = BinaryHeap::new();
+        // 模拟上次提前找到终点，留在其它桶的旧节点不能污染下一张地图。
+        frontier.reset(30);
+        frontier.push(58, 28, 7);
+        frontier.reset(114_674);
+        frontier.push(114_674, 114_674, 1);
+        reference.push(Reverse((114_674, 114_674, 1)));
+        for _ in 0..65 {
+            let Reverse((score, h, id)) = reference.pop().unwrap();
+            assert_eq!(frontier.pop(), Some((score - h, id)));
+            for (delta, h, cell) in [(28, 114_674, 67_108_863), (2, 6, 9), (0, 6, 7), (0, 6, 2), (0, 0, 8)] {
+                frontier.push(score + delta, h, cell);
+                reference.push(Reverse((score + delta, h, cell)));
+            }
+            while matches!(reference.peek(), Some(Reverse((f, _, _))) if *f == score) {
+                let Reverse((f, h, id)) = reference.pop().unwrap();
+                assert_eq!(frontier.pop(), Some((f - h, id)));
+            }
+        }
+        while let Some(Reverse((f, h, id))) = reference.pop() {
+            assert_eq!(frontier.pop(), Some((f - h, id)));
+        }
+        assert_eq!(frontier.pop(), None);
+    }
+
+    #[test]
+    fn detour_never_wraps_across_row_ends() {
+        let mut cells = [0; 8 * 4];
+        cells[3] = 255;
+        cells[4] = 255;
+        for mesh in [false, true] {
+            let grid = Grid { cells: &cells, stride: 4, mesh };
+            for (a, b) in [(grid.center(3), grid.center(4)), (grid.center(4), grid.center(3))] {
+                assert!(grid.route(a, b, 0.).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn interaction_range_excludes_exact_boundary() {
+        let mut cells = [255; 6 * 2];
+        cells[8..].fill(0);
+        let grid = Grid { cells: &cells, stride: 2, mesh: false };
+        let (from, to) = (grid.center(0), grid.center(8));
+        assert!(grid.route(from, to, 0.5).is_empty());
+        assert_eq!(grid.route(from, to, 0.5f32.next_up()), [grid.center(6)]);
     }
 }
