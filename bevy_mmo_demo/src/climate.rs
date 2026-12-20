@@ -15,16 +15,22 @@ pub enum Climate {
     Clear,
     Mist,
     Rain,
+    HeavyRain,
+    Storm,
     Snow,
     Cloud,
 }
 
 impl Climate {
+    const ALL: [Self; 7] = [Self::Clear, Self::Mist, Self::Rain, Self::HeavyRain, Self::Storm, Self::Snow, Self::Cloud];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Clear => "Clear",
             Self::Mist => "Mist",
             Self::Rain => "Rain",
+            Self::HeavyRain => "Heavy rain",
+            Self::Storm => "Downpour",
             Self::Snow => "Snow",
             Self::Cloud => "Overcast",
         }
@@ -34,7 +40,9 @@ impl Climate {
         let [cloud, rain, fog, snow, wetness, snow_cover] = match self {
             Self::Clear => [0.12, 0., 0., 0., 0., 0.],
             Self::Mist => [0.48, 0., 0.86, 0., 0.36, 0.],
-            Self::Rain => [0.96, 0.93, 0.48, 0., 1., 0.],
+            Self::Rain => [0.67, 0.32, 0.15, 0., 0.43, 0.],
+            Self::HeavyRain => [0.87, 0.72, 0.28, 0., 0.80, 0.],
+            Self::Storm => [1., 1., 0.59, 0., 1., 0.],
             Self::Snow => [0.82, 0., 0.54, 1., 0.25, 0.94],
             Self::Cloud => [0.88, 0., 0.16, 0., 0.12, 0.],
         };
@@ -51,6 +59,7 @@ pub struct Forecast {
     pub climate: Climate,
     revision: i64,
     next_sky: f64,
+    cuts: TimeCuts,
     seed: u64,
 }
 
@@ -59,16 +68,29 @@ fn sky(seconds: f64) -> Sky {
     let latitude = 32_f32.to_radians();
     let pole = Vec3::new(0., latitude.sin(), -latitude.cos());
     let meridian = Quat::from_axis_angle(pole, angle) * Vec3::X;
-    Sky { sun: -meridian, moon: meridian, meridian, pole, moon_phase: (0.5 + seconds / (29.53 * DAY)).fract() as f32 }
+    let phase = (0.5 + seconds / (29.53 * DAY)).fract() as f32;
+    let moon = Quat::from_axis_angle(pole, (0.5 - phase) * std::f32::consts::TAU) * meridian;
+    Sky { sun: -meridian, moon, meridian, pole, moon_phase: phase }
 }
 
 impl Forecast {
     pub fn new(seed: u64) -> Self {
         let mut state = State::default();
         state.enter(1, Some(1));
-        let climate = Climate::Clear;
+        let climate = match std::env::var("WOLONG_WEATHER").as_deref() {
+            Ok("rain") => Climate::Rain,
+            Ok("heavy") => Climate::HeavyRain,
+            Ok("storm") => Climate::Storm,
+            Ok("snow") => Climate::Snow,
+            Ok("mist") => Climate::Mist,
+            Ok("cloud") => Climate::Cloud,
+            Ok("clear") | Err(_) => Climate::Clear,
+            Ok(other) => panic!("未知天气 {other}"),
+        };
         let (from, ground_from) = climate.conditions();
-        let start = 12 * 3600 + 20 * 60;
+        let hour = std::env::var("WOLONG_HOUR").map_or(21, |s| s.parse::<i64>().expect("WOLONG_HOUR 需要 0 至 23 的整数"));
+        assert!((0..24).contains(&hour), "WOLONG_HOUR={hour} 超出范围");
+        let start = hour * 3600 + 30 * 60;
         Self {
             state,
             seed,
@@ -77,29 +99,60 @@ impl Forecast {
             bag: Vec::new(),
             revision: 1,
             next_sky: 0.,
-            weather: Weather { start, end: start + 60, next: start + 160, from, to: from, ground_from, ground_to: ground_from },
+            cuts: TimeCuts { manual: std::env::var_os("WOLONG_HOUR").is_some(), ..default() },
+            weather: Weather {
+                start,
+                end: start + 60,
+                next: start + if std::env::var_os("WOLONG_WEATHER").is_some() { 600 } else { 160 },
+                from,
+                to: from,
+                ground_from,
+                ground_to: ground_from,
+            },
         }
     }
 
     fn advance(&mut self) {
-        use Climate::*;
         if self.bag.is_empty() {
-            self.bag.extend([Clear, Mist, Rain, Snow, Cloud]);
+            self.bag.extend(Climate::ALL);
             self.rng.shuffle(&mut self.bag);
             if self.bag.last() == Some(&self.climate) {
-                self.bag.swap(0, 4);
+                self.bag.swap(0, Climate::ALL.len() - 1);
             }
         }
         self.climate = self.bag.pop().unwrap();
         let (to, ground_to) = self.climate.conditions();
         let start = self.weather.next;
-        self.weather = Weather { start, end: start + 70, next: start + self.rng.i64(200..=300), from: self.weather.to, to, ground_from: self.weather.ground_to, ground_to };
+        self.weather = Weather { start, end: start + 70, next: start + self.rng.i64(205..=235), from: self.weather.to, to, ground_from: self.weather.ground_to, ground_to };
     }
 
-    fn tick(&mut self, skip: bool) {
+    fn cycle_rain(&mut self) {
+        let Some(current) = self.state.sample() else { return };
+        self.climate = match self.climate {
+            Climate::Rain => Climate::HeavyRain,
+            Climate::HeavyRain => Climate::Storm,
+            Climate::Storm => Climate::Clear,
+            _ => Climate::Rain,
+        };
+        let start = current.game_seconds.floor() as i64;
+        let (to, ground_to) = self.climate.conditions();
+        self.weather = Weather {
+            start,
+            end: start + 35,
+            next: start + 220,
+            from: Layers { cloud: current.weather.x, rain: current.weather.y, fog: current.weather.z, snow: current.weather.w },
+            ground_from: GroundWeather { wetness: current.ground.x, snow_cover: current.ground.y },
+            to,
+            ground_to,
+        };
+        self.next_sky = 0.;
+        self.revision += 1;
+        self.bag.clear();
+    }
+
+    fn tick(&mut self, offset: i64) {
         let mut now = self.state.game_seconds().unwrap_or(self.weather.start as f64);
-        if skip {
-            let offset = 6 * 3600;
+        if offset > 0 {
             now += offset as f64;
             self.weather.start += offset;
             self.weather.end += offset;
@@ -136,8 +189,46 @@ impl Forecast {
     }
 }
 
-pub fn update(mut forecast: ResMut<Forecast>, keys: Res<ButtonInput<KeyCode>>, mut frame: ResMut<EnvironmentFrame>) {
-    forecast.tick(keys.just_pressed(KeyCode::KeyT));
+// 镜头内时钟保持十倍速，转场只平移天气区间，不跳过降水、积雪和干燥过程。
+#[derive(Default)]
+struct TimeCuts {
+    previous: usize,
+    manual: bool,
+}
+impl TimeCuts {
+    fn advance(&mut self, now: i64, t: f32, paused: bool, hours: i64) -> i64 {
+        if hours != 0 {
+            self.manual = true;
+            return hours * 3600;
+        }
+        if paused || self.manual {
+            return 0;
+        }
+        let cuts = [(0., 21, 30), (15., 7, 30), (32., 9, 10), (58., 11, 45), (86., 13, 30), (112., 15, 30), (140., 17, 10), (163., 17, 58)];
+        let stage = cuts.partition_point(|row| row.0 <= t).saturating_sub(1);
+        if stage == self.previous {
+            return 0;
+        }
+        self.previous = stage;
+        let (_, h, m) = cuts[stage];
+        (h * 3600 + m * 60 - now).rem_euclid(86400)
+    }
+}
+
+pub fn update(mut forecast: ResMut<Forecast>, keys: Res<ButtonInput<KeyCode>>, mut frame: ResMut<EnvironmentFrame>, tour: Res<crate::tour::Tour>) {
+    let hours = if keys.just_pressed(KeyCode::KeyN) {
+        12
+    } else if keys.just_pressed(KeyCode::KeyT) {
+        6
+    } else {
+        0
+    };
+    if keys.just_pressed(KeyCode::KeyR) {
+        forecast.cycle_rain();
+    }
+    let now = forecast.state.game_seconds().map_or(forecast.weather.start, |t| t as i64);
+    let offset = forecast.cuts.advance(now, tour.t, tour.paused, hours);
+    forecast.tick(offset);
     frame.0 = forecast.state.sample();
 }
 
@@ -172,7 +263,7 @@ mod tests {
             let mut f = Forecast::new(seed);
             for _ in 0..10 {
                 let mut seen = Vec::new();
-                for _ in 0..5 {
+                for _ in 0..Climate::ALL.len() {
                     let (old, last) = (f.weather, f.climate);
                     f.advance();
                     assert!(f.weather.valid());
@@ -189,12 +280,27 @@ mod tests {
     }
 
     #[test]
+    fn short_night_only_during_autoplay() {
+        let mut cuts = TimeCuts::default();
+        let mut now = 77400;
+        assert_eq!(cuts.advance(now, 14.99, false, 0), 0);
+        assert_eq!(cuts.advance(now, 15., true, 0), 0);
+        for (t, h, m) in [(15., 7, 30), (32., 9, 10), (60., 11, 45), (90., 13, 30), (115., 15, 30), (142., 17, 10), (165., 17, 58), (0., 21, 30)] {
+            now += cuts.advance(now, t, false, 0);
+            assert_eq!(now % 86400, h * 3600 + m * 60);
+            assert_eq!(cuts.advance(now, t + 1., false, 0), 0);
+        }
+        assert_eq!(cuts.advance(now, 1., false, 12), 43200);
+        assert_eq!(cuts.advance(now, 56., false, 0), 0);
+    }
+
+    #[test]
     fn noon_midnight_and_skip() {
         assert!(sky(43200.).sun.y > 0.8 && sky(0.).sun.y < -0.8);
         let mut f = Forecast::new(42);
-        f.tick(false);
+        f.tick(0);
         let before = f.state.sample().unwrap();
-        f.tick(true);
+        f.tick(6 * 3600);
         let after = f.state.sample().unwrap();
         assert!((after.game_seconds - before.game_seconds - 21600.).abs() < 1.);
         assert_eq!(before.weather, after.weather);

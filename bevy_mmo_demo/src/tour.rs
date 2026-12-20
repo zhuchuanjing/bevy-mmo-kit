@@ -8,20 +8,26 @@ use bevy_mmo_kit::{
     environment::EnvironmentFrame,
     view::{FocusTarget, MainCamera},
 };
-use std::f32::consts::TAU;
 
-const OPEN: f32 = 9.;
+const MOON: f32 = 4.5;
+const SKY: f32 = MOON + 4.5;
+const GALAXY: f32 = (MOON + SKY) * 0.5;
+const OPEN: f32 = SKY + 3.;
+pub const PERIOD: f32 = 180.;
+const ROAD_VIEW: f32 = -1.;
 const ORBIT: f32 = 13.;
+const CANTER: f32 = 6.;
 const RAMP: f32 = 0.55;
 
 #[derive(Resource, Default)]
 pub struct Tour {
-    t: f32,
-    paused: bool,
+    pub t: f32,
+    pub paused: bool,
     pub runner: usize,
     pub distance: f32,
     pub weight: f32,
     pub on_road: bool,
+    pub riding: bool,
     pub position: Vec3,
     pub yaw: f32,
 }
@@ -44,12 +50,13 @@ fn leg(t: f32, length: f32) -> (f32, f32) {
 fn orbit_start(path: &Path) -> f32 {
     OPEN + path.stop / SPEED + RAMP
 }
-fn pond_start(path: &Path) -> f32 {
-    OPEN + path.length / SPEED + 2. * RAMP + ORBIT
+fn mount_at(path: &Path) -> f32 {
+    orbit_start(path) + ORBIT
 }
 
 pub fn move_camera(
     time: Res<Time>,
+    frame: Res<EnvironmentFrame>,
     walk: Res<Walk>,
     keys: Res<ButtonInput<KeyCode>>,
     mut tour: ResMut<Tour>,
@@ -57,14 +64,30 @@ pub fn move_camera(
     mut focus: Single<&mut Transform, (With<FocusTarget>, Without<MainCamera>)>,
 ) {
     let path = &walk.paths[tour.runner];
-    let pond = pond_start(path);
+    let ride_start = mount_at(path);
+    if tour.is_added()
+        && let Ok(raw) = std::env::var("WOLONG_RIDE_AT")
+    {
+        tour.t = ride_start + raw.parse::<f32>().expect("骑行起点应为米数").clamp(0., walk.rides[tour.runner].length) / CANTER;
+    }
+    if tour.is_added() && std::env::var_os("WOLONG_GROUND_VIEW").is_some() {
+        tour.t = ROAD_VIEW;
+        tour.paused = true;
+    }
     if keys.just_pressed(KeyCode::Space) {
         tour.paused = !tour.paused;
+        if tour.t < 0. {
+            tour.t = SKY;
+        }
     }
     for (key, start, paused) in [
-        (KeyCode::Digit1, 0., true),
-        (KeyCode::Digit2, pond, true),
-        (KeyCode::Digit3, pond + 10., true),
+        (KeyCode::Digit1, SKY, true),
+        (KeyCode::Digit6, GALAXY, true),
+        (KeyCode::Digit8, MOON * 0.5, true),
+        (KeyCode::Digit7, ROAD_VIEW, true),
+        (KeyCode::Digit2, -2., true),
+        (KeyCode::Digit3, -3., true),
+        (KeyCode::Digit9, ride_start, false),
         (KeyCode::Digit4, OPEN, false),
         (KeyCode::Digit5, orbit_start(path), false),
     ] {
@@ -75,30 +98,46 @@ pub fn move_camera(
     }
     if !tour.paused {
         tour.t += time.delta_secs();
-        if tour.t >= pond + 20. {
-            tour.t -= pond + 20.;
+        if tour.t >= PERIOD {
+            tour.t -= PERIOD;
             tour.runner ^= 1;
         }
     }
     let path = &walk.paths[tour.runner];
     let t = tour.t;
-    let pond = pond_start(path);
-    tour.on_road = (OPEN..pond).contains(&t);
-    let (eye, target) = if t < OPEN {
+    let ride_start = mount_at(path);
+    tour.riding = t >= ride_start;
+    tour.on_road = t >= OPEN;
+    let (eye, target) = if t == -2. {
+        (Vec3::new(473., 156., -99.), Vec3::new(465., 152., -94.))
+    } else if t == -3. {
+        (Vec3::new(504., 184., -107.), Vec3::new(495., 163., -65.))
+    } else if t == ROAD_VIEW {
+        let eye = walk.position(Vec2::new(528.8, 73.8)) + Vec3::Y * 1.15;
+        let target = walk.position(Vec2::new(528.8, 76.5)) + Vec3::Y * 0.10;
+        (eye, target)
+    } else if t < MOON
+        && let Some(sky) = frame.0
+        && sky.moon.y > 0.08
+    {
+        let u = smooth(t / MOON);
+        let eye = Vec3::new(497. + u * 3., 218., -74.);
+        let ray = sky.moon + Vec3::new(0.11 + u * 0.18, -0.19, 0.);
+        (eye, eye + ray * 86.)
+    } else if t < SKY {
+        // 从院落屋脊升向天球，仰角保持银河亮核与村庄轮廓同时入画。
+        let u = smooth((t - MOON) / (SKY - MOON));
+        let eye = Vec3::new(497. + u * 4., 169. + u * 4., -74.);
+        let ray = Vec3::new(-0.27 + 0.42 * u, 0.36 + 0.15 * u, -1.);
+        (eye, eye + ray * 86.)
+    } else if t < OPEN {
         let target = walk.position(crate::route::HOME[1]) + Vec3::new(0., 0.99, -0.2);
-        let swing = (t / OPEN * 2.8 - 1.4).sin();
+        let swing = ((t - SKY) / (OPEN - SKY) * 2.8 - 1.4).sin();
         let eye = target + Vec3::new(1.8 * swing, 0.54 + 0.45 * swing, 4.35 + 0.56 * swing);
         (eye, target)
-    } else if t < pond {
+    } else if !tour.riding {
         let around = t - orbit_start(path);
-        let (d, weight) = if around < 0. {
-            leg(t - OPEN, path.stop)
-        } else if around < ORBIT {
-            (path.stop, 0.)
-        } else {
-            let (d, w) = leg(around - ORBIT, path.length - path.stop);
-            (d + path.stop, w)
-        };
+        let (d, weight) = if around < 0. { leg(t - OPEN, path.stop) } else { (path.stop, 0.) };
         let feet = walk.position(path.at(d));
         let yaw = path.yaw(d, 0.4);
         tour.distance = d;
@@ -107,23 +146,39 @@ pub fn move_camera(
         tour.yaw = yaw;
 
         // 远近变化与方位共用同一条连续曲线。转到正面时抬高注视点，停在脸和上身。
-        let phase = smooth(around / ORBIT);
-        let close = (0.5 - 0.5 * (TAU * phase).cos()).powi(2);
-        let travel = (d - path.stop) * 0.135;
-        let swing = travel.sin();
-        let azimuth = path.yaw(d, 2.1) + swing * 0.46 + TAU * phase;
-        let pitch = 0.30 + 0.12 * swing - 0.245 * close;
-        let radius = (5.6 + 1.45 * swing).lerp(1.36, close);
-        let target = feet + Vec3::Y * (1.14 + 0.24 * close);
-        let proposed = target + camera::offset(azimuth, pitch, radius);
-        let eye = walk.ground.probe(&walk.solids, target, proposed).unwrap_or(proposed);
+        let swing = ((d - path.stop) * 0.135).sin();
+        let base = camera::Orbit { yaw: path.yaw(d, 2.1) + swing * 0.46, pitch: 0.30 + 0.12 * swing, distance: 5.6 + 1.45 * swing };
+        let (lens, height) = if around < 0. {
+            // 停下前回到追尾机位，接入环绕镜头。
+            let (lens, h) = bevy_mmo_kit::trail::travelling(base, 1.14, t - OPEN);
+            let k = smooth(-around / 4.);
+            let angle = (lens.yaw - base.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            (camera::Orbit { yaw: base.yaw + angle * k, pitch: base.pitch.lerp(lens.pitch, k), distance: base.distance.lerp(lens.distance, k) }, 1.14f32.lerp(h, k))
+        } else {
+            camera::portrait(base, 1.14, around / ORBIT)
+        };
+        let target = feet + Vec3::Y * height;
+        let proposed = target + camera::offset(lens.yaw, lens.pitch, lens.distance);
+        let eye = bevy_mmo_kit::trail::tour_eye(&walk.ground, &walk.solids, target, proposed).unwrap_or(proposed);
         (eye, target)
-    } else if t < pond + 10. {
-        let u = (t - pond) / 10.;
-        (Vec3::new(473. - 2. * u, 156. - u, -99. - u), Vec3::new(465., 152. + 1.8 * u, -94.))
     } else {
-        let u = (t - pond - 10.) / 10.;
-        (Vec3::new(504. - 10. * u, 184. - 7. * u, -107.), Vec3::new(495., 163., -65.))
+        let path = &walk.rides[tour.runner];
+        let elapsed = (t - ride_start).min(path.length / CANTER + RAMP);
+        let (s, weight) = leg(elapsed, path.length * SPEED / CANTER);
+        let d = (s * CANTER / SPEED).clamp(0., path.length);
+        let feet = walk.position(path.at(d));
+        tour.position = feet;
+        tour.distance = d;
+        tour.weight = weight;
+        tour.yaw = path.yaw(d, 0.95);
+
+        let yaw = path.yaw(d, 3.6) + 0.41 * (0.046 * d).sin();
+        let pitch = 0.29 + 0.13 * (0.028 * d).sin();
+        let range = 7.4 + 1.5 * (0.038 * d).sin();
+        let (lens, height) = bevy_mmo_kit::trail::travelling(camera::Orbit { yaw, pitch, distance: range }, 1.82, elapsed);
+        let target = feet + Vec3::Y * height;
+        let proposed = target + camera::offset(lens.yaw, lens.pitch, lens.distance);
+        (bevy_mmo_kit::trail::tour_eye(&walk.ground, &walk.solids, target, proposed).unwrap_or(proposed), target)
     };
     focus.translation = target;
     camera.set_if_neq(Transform::from_translation(eye).looking_at(target, Vec3::Y));
@@ -198,6 +253,8 @@ pub fn capture(
     dir: Res<CaptureDir>,
     walk: Res<Walk>,
     mut shot: Local<Option<usize>>,
+    mut skyline: Local<bool>,
+    mut moon: Local<bool>,
     tour: Res<Tour>,
     time: Res<Time<Real>>,
     frame: Res<EnvironmentFrame>,
@@ -207,6 +264,16 @@ pub fn capture(
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(frame) = frame.0 else { return };
+    if (MOON * 0.5..MOON).contains(&tour.t) && !*moon {
+        *moon = true;
+        bevy_mmo_kit::capture::save(&mut commands, None, dir.0.join("moon.png").to_string_lossy());
+    }
+    if tour.t < GALAXY {
+        *skyline = false;
+    } else if tour.t < SKY && !*skyline {
+        *skyline = true;
+        bevy_mmo_kit::capture::save(&mut commands, None, dir.0.join(format!("sky-{}.png", tour.runner)).to_string_lossy());
+    }
     let progress = tour.t - orbit_start(&walk.paths[tour.runner]);
     if (ORBIT * 0.5..ORBIT).contains(&progress) && *shot != Some(tour.runner) {
         let portrait = dir.0.join(format!("portrait-{}.png", tour.runner));
@@ -219,7 +286,7 @@ pub fn capture(
     if seconds < f64::from(next) {
         return;
     }
-    if next > 154 {
+    if next > 184 {
         exit.write(AppExit::Success);
         return;
     }
@@ -229,7 +296,7 @@ pub fn capture(
         frame.game_seconds, forecast.climate, frame.weather, frame.ground, sample.1
     );
     *sample = (seconds, 0);
-    println!("分镜 {:.2} 秒，角色 {}，巡村 {}，路程 {:.2} 米，跑步权重 {:.2}", tour.t, tour.runner, tour.on_road, tour.distance, tour.weight);
+    println!("骑乘 {}，分镜 {:.2} 秒，角色 {}，巡村 {}，路程 {:.2} 米，跑步权重 {:.2}", tour.riding, tour.t, tour.runner, tour.on_road, tour.distance, tour.weight);
     let file = dir.0.join(format!("wolong-{next:03}.png"));
     bevy_mmo_kit::capture::save(&mut commands, None, file.to_string_lossy());
     *sequence += 1;
@@ -246,7 +313,12 @@ mod tests {
         let walk = Walk::load(&scene);
         let orbits = [0, 1].map(|index| orbit_start(&walk.paths[index]));
         let mut app = App::new();
-        app.insert_resource(walk).init_resource::<Tour>().init_resource::<ButtonInput<KeyCode>>().insert_resource(Time::<()>::default()).add_systems(Update, move_camera);
+        app.insert_resource(walk)
+            .init_resource::<EnvironmentFrame>()
+            .init_resource::<Tour>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Time::<()>::default())
+            .add_systems(Update, move_camera);
         let camera = app.world_mut().spawn((MainCamera, Transform::default())).id();
         let target = app.world_mut().spawn((FocusTarget { height: 0. }, Transform::default())).id();
         for (i, start) in orbits.into_iter().enumerate() {
@@ -254,11 +326,14 @@ mod tests {
             let mut far = 0_f32;
             let mut min_chase = f32::INFINITY;
             let mut behind = 0;
+            let mut side = 0;
+            let mut front = 0;
+            let mut sky = 0;
             let mut moving = 0;
             let mut last_distance = 0.;
             let mut turn = 0.;
             let mut last = None;
-            for frame in 0..(56 * 30) {
+            for frame in 0..(PERIOD as usize * 30) {
                 let t = frame as f32 / 30.;
                 *app.world_mut().resource_mut::<Tour>() = Tour { t, runner: i, paused: true, ..default() };
                 app.update();
@@ -271,6 +346,10 @@ mod tests {
                 let arm = eye - center;
                 let direction = arm.xz().normalize();
                 assert!(arm.is_finite() && arm.length() > 0.5, "角色 {i} 镜头穿入人物 t={t}，偏移 {arm:?}");
+                if tour.riding {
+                    assert!(tour.distance <= app.world().resource::<Walk>().rides[i].length);
+                    continue;
+                }
                 assert!(tour.distance >= last_distance && tour.distance - last_distance < 0.14);
                 last_distance = tour.distance;
                 if (start..start + ORBIT).contains(&t) {
@@ -285,13 +364,23 @@ mod tests {
                     min_chase = min_chase.min(arm.length());
                     let rear = Vec2::new(tour.yaw.sin(), tour.yaw.cos());
                     moving += 1;
-                    if direction.dot(rear) > 0.75 {
+                    let dot = direction.dot(rear);
+                    if dot.abs() < 0.4 {
+                        side += 1;
+                    }
+                    if dot < -0.75 {
+                        front += 1;
+                    }
+                    if arm.y < 0. {
+                        sky += 1;
+                    }
+                    if dot > 0.75 {
                         behind += 1;
                     }
                 }
             }
-            println!("角色 {i} 跟拍 {behind}/{moving}，最短跟距 {min_chase:.2}，环绕 {turn:.3} 弧度，镜头距离 {near:.2} 至 {far:.2}");
-            assert!(turn.abs() > 6.2 && near < 1.5 && far > 5. && behind * 10 > moving * 9);
+            println!("角色 {i} 追尾 {behind}/{moving}，侧跟 {side}，回望 {front}，仰拍 {sky}，最短跟距 {min_chase:.2}，环绕 {turn:.3} 弧度，镜头距离 {near:.2} 至 {far:.2}");
+            assert!(turn.abs() > 6.2 && near < 1.5 && far > 5. && behind > 75 && side > 50 && front > 50 && sky > 25);
         }
     }
 }

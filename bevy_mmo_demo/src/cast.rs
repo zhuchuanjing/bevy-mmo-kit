@@ -11,7 +11,12 @@ struct Actor {
     nodes: Vec<Bone>,
     parts: Vec<Part>,
     idle: Clip,
-    run: Option<Clip>,
+    run: Clip,
+    ride_stand: Option<Clip>,
+    ride_move: Option<Clip>,
+    saddle: Option<usize>,
+    playback: Option<f32>,
+    standard_speed: Option<f32>,
 }
 
 #[derive(Component)]
@@ -21,7 +26,9 @@ pub struct Pose {
     nodes: Vec<Bone>,
     joints: Vec<Entity>,
     idle: Clip,
-    run: Option<Clip>,
+    run: Clip,
+    ride: Option<(Clip, Clip)>,
+    horse: Option<(usize, f32, f32)>,
 }
 
 pub fn spawn(
@@ -38,11 +45,14 @@ pub fn spawn(
         let actor: Actor = rmp_serde::from_slice(&village.read(file)).unwrap();
         actor.idle.validate(&actor.nodes).unwrap();
         assert!(actor.idle.duration > 0., "{file} 待机动作时长为零");
-        if let Some(run) = &actor.run {
+        actor.run.validate(&actor.nodes).unwrap();
+        let ride = actor.ride_stand.zip(actor.ride_move);
+        if let Some((stand, run)) = &ride {
+            stand.validate(&actor.nodes).unwrap();
             run.validate(&actor.nodes).unwrap();
-            assert!(run.duration > 0.);
         }
-        assert_eq!(actor.run.is_some(), index < 2, "{file} 跑步动作缺失或多余");
+        let horse = actor.saddle.map(|i| (i, actor.standard_speed.unwrap(), actor.playback.unwrap()));
+        assert!(actor.run.duration > 0. && ride.is_some() == (index < 2) && horse.is_some() == (index == 2), "{file} 骑乘动作不完整");
         let home = Transform::from_xyz(x, village.height(x, z), z).with_rotation(Quat::from_rotation_y(angle)).with_scale(Vec3::new(size, size, -size));
         let root = commands.spawn((Name::new(file), Visibility::Inherited, home)).id();
         let joints = skin::skeleton(&mut commands, root, &actor.nodes, |_| ()).unwrap();
@@ -54,26 +64,118 @@ pub fn spawn(
             let material = surfaces.add(Surface::actor(color, spec, None, 0.5, clothing));
             part.prepare(&mut meshes, &mut poses).unwrap().attach(&mut commands, root, &joints, material).unwrap();
         }
-        commands.entity(root).insert(Pose { index, home, run: actor.run, nodes: actor.nodes, joints, idle: actor.idle });
+        commands.entity(root).insert(Pose { index, home, ride, horse, run: actor.run, nodes: actor.nodes, joints, idle: actor.idle });
     }
 }
 
-pub fn animate(time: Res<Time>, tour: Res<crate::tour::Tour>, mut actors: Query<(&Pose, &mut Transform)>, mut joints: Query<&mut Transform, Without<Pose>>) {
-    for (actor, mut root) in &mut actors {
-        let active = tour.on_road && actor.index == tour.runner;
-        let mut pose = actor.home;
-        let idle_time = time.elapsed_secs() % actor.idle.duration;
-        let mut motion = bevy_mmo_kit::motion::Crossfade { current: (&actor.idle, idle_time), previous: (&actor.idle, idle_time), weight: 1. };
-        if active {
-            let run = actor.run.as_ref().unwrap();
-            pose.translation = tour.position;
-            pose.rotation = Quat::from_rotation_y(tour.yaw);
-            motion.current = (run, (tour.distance / crate::route::SPEED) % run.duration);
-            motion.weight = tour.weight;
-        }
-        root.set_if_neq(pose);
-        for (i, (bone, &joint)) in actor.nodes.iter().zip(&actor.joints).enumerate() {
-            *joints.get_mut(joint).unwrap() = motion.pose(i, bone);
+/// 马和骑手共用步态相位。用本帧马的局部骨骼求鞍点，骑手根节点不受前一帧延迟。
+pub fn animate(
+    time: Res<Time>,
+    tour: Res<crate::tour::Tour>,
+    mut actors: Query<(&Pose, &mut Transform)>,
+    mut joints: Query<&mut Transform, Without<Pose>>,
+    mut stride: ResMut<Stride>,
+) {
+    let mut seat = Vec3::ZERO;
+    let mut phase = 0.;
+    let mut idle = 0.;
+    stride.0 = None;
+    // 先更新马，再更新两个人，不能依赖 ECS 的遍历顺序。
+    for horse_pass in [true, false] {
+        for (actor, mut root) in &mut actors {
+            if actor.horse.is_some() != horse_pass {
+                continue;
+            }
+            let rider = actor.index == (tour.runner ^ usize::from(tour.riding));
+            let active = tour.on_road && (rider || (tour.riding && horse_pass));
+            let mounted = active && tour.riding;
+            let (stand, run) = if mounted && rider {
+                let (a, b) = actor.ride.as_ref().unwrap();
+                (a, b)
+            } else {
+                (&actor.idle, &actor.run)
+            };
+            let mut pose = actor.home;
+            let mut clock = time.elapsed_secs() % stand.duration;
+            if active {
+                pose = Transform::from_translation(tour.position).with_rotation(Quat::from_rotation_y(tour.yaw)).with_scale(Vec3::new(1., 1., -1.));
+                if let Some((_, speed, playback)) = actor.horse {
+                    phase = (tour.distance * playback / (speed * run.duration)).fract();
+                    idle = (time.elapsed_secs() * playback / stand.duration).fract();
+                } else if mounted {
+                    pose.translation = pose.transform_point(seat);
+                } else {
+                    phase = (tour.distance / (crate::route::SPEED * run.duration)).fract();
+                }
+                if mounted {
+                    clock = idle * stand.duration;
+                }
+                if !tour.paused && tour.weight > 0.2 {
+                    stride.0 = Some(phase);
+                }
+            }
+            let motion = bevy_mmo_kit::motion::Crossfade { current: (run, phase * run.duration), previous: (stand, clock), weight: if active { tour.weight } else { 0. } };
+            if mounted && let Some((saddle, ..)) = actor.horse {
+                seat = bevy_mmo_kit::trail::joint_position(saddle, &actor.nodes, |i| motion.pose(i, &actor.nodes[i]));
+            }
+            root.set_if_neq(pose);
+            for (i, (bone, &joint)) in actor.nodes.iter().zip(&actor.joints).enumerate() {
+                joints.get_mut(joint).unwrap().set_if_neq(motion.pose(i, bone));
+            }
         }
     }
+}
+
+#[derive(Default, Resource)]
+pub struct Stride(pub Option<f32>);
+
+#[test]
+fn unarmed_hands_swing_opposite_the_leg_on_the_same_side() {
+    // 模型导出时按原版骨架顺序存储。锁住两侧手腕与脚的实际动作，防止重新带入持械轨道。
+    for (file, wrists) in [("man.msgpack", [50, 72]), ("woman.msgpack", [52, 76])] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file);
+        let actor: Actor = rmp_serde::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let run = actor.run;
+        run.validate(&actor.nodes).unwrap();
+        for (wrist, foot) in wrists.into_iter().zip([24, 29]) {
+            let samples: Vec<_> = (0..32)
+                .map(|frame| {
+                    let t = run.duration * frame as f32 / 32.;
+                    let mut world: Vec<Mat4> = Vec::new();
+                    for (node, track) in actor.nodes.iter().zip(&run.tracks) {
+                        let parent = node.parent.map_or(Mat4::IDENTITY, |i| world[i]);
+                        world.push(parent * track.pose(t, node).to_matrix());
+                    }
+                    Vec2::new(world[wrist].w_axis.z, world[foot].w_axis.z)
+                })
+                .collect();
+            let center = samples.iter().copied().sum::<Vec2>() / samples.len() as f32;
+            let mut spread = Vec2::ZERO;
+            let mut covariance = 0.;
+            for v in samples {
+                let d = v - center;
+                spread += d * d;
+                covariance += d.x * d.y;
+            }
+            let correlation = covariance / (spread.x * spread.y).sqrt();
+            assert!(spread.x > 0.20 && correlation < -0.75, "{file} 手腕 {wrist} 摆幅不足或与同侧腿同向，离差平方和 {}，相关系数 {correlation}", spread.x);
+        }
+    }
+}
+
+pub fn vegetation(
+    time: Res<Time>,
+    tour: Res<crate::tour::Tour>,
+    actors: Query<(Entity, &Pose, &Transform)>,
+    mut grass: ResMut<Assets<bevy_mmo_kit::grass::Grass>>,
+    mut contacts: Local<bevy_mmo_kit::grass::Contacts>,
+) {
+    let bodies = actors.iter().filter_map(|(entity, actor, pose)| {
+        if tour.riding && actor.index == (tour.runner ^ 1) {
+            return None;
+        }
+        Some(bevy_mmo_kit::grass::Contact { entity, feet: pose.translation, forward: pose.forward().xz(), mounted: actor.horse.is_some() })
+    });
+    let center = if tour.on_road { tour.position } else { actors.iter().next().unwrap().2.translation };
+    contacts.update(&mut grass, time.delta_secs(), center, bodies);
 }

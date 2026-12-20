@@ -15,6 +15,7 @@ pub struct Walk {
     pub ground: Ground,
     pub solids: Occluders,
     pub paths: [Path; 2],
+    pub rides: [Path; 2],
 }
 
 pub struct Path {
@@ -24,47 +25,16 @@ pub struct Path {
 }
 
 impl Path {
-    fn new(home: Vec2, ground: &Ground) -> Self {
-        let controls = [
-            home,
-            Vec2::new(527., 79.1),
-            Vec2::new(520., 77.8),
-            Vec2::new(509., 80.),
-            Vec2::new(500., 83.),
-            Vec2::new(490., 82.),
-            Vec2::new(480., 76.),
-            Vec2::new(475., 72.),
-            Vec2::new(475., 66.),
-            Vec2::new(480., 61.),
-            Vec2::new(492., 60.),
-            Vec2::new(498., 64.),
-            Vec2::new(500., 72.),
-            Vec2::new(506., 77.1),
-            Vec2::new(516., 78.),
-            Vec2::new(526., 79.1),
-            home,
-        ];
-        let mut points = vec![(0., home)];
+    fn new(start: Vec2, goals: &[Vec2], ground: &Ground) -> Self {
+        // 与正式游戏点击 NPC 一致。路径节点直接使用玩家寻路结果，镜头可以前瞻，人物不抄近道。
+        let route = bevy_mmo_kit::trail::itinerary(ground, start, goals, (8f32 * 8. * 0.15).sqrt()).expect("任务引导目标不可达");
+        let mut points = vec![(0., start)];
         let mut length = 0.;
-        let mut stop = 0.;
-        for i in 1..controls.len() - 1 {
-            let b = controls[i];
-            let a = if i == 1 { home } else { controls[i - 1].midpoint(b) };
-            let c = if i == controls.len() - 2 { home } else { controls[i + 1].midpoint(b) };
-            for n in 1..=160 {
-                let t = n as f32 / 160.;
-                let p = a.lerp(b, t).lerp(b.lerp(c, t), t);
-                let last = points.last().unwrap().1;
-                assert!(ground.clear(last, p) && ground.step(last, p - last).distance(p) < 0.0002, "巡游段 {i} 穿过阻挡或墙体 {last:?} → {p:?}");
-                length += last.distance(p);
-                points.push((length, p));
-            }
-            if i == 9 {
-                stop = length;
-            }
+        for p in route {
+            length += points.last().unwrap().1.distance(p);
+            points.push((length, p));
         }
-        info!("巡村全长 {length:.2} 米，环绕点位于 {stop:.2} 米");
-        Self { points, length, stop }
+        Self { points, length, stop: length }
     }
 
     pub fn at(&self, distance: f32) -> Vec2 {
@@ -100,8 +70,10 @@ impl Walk {
             terrain_floor: true,
         });
         let solids = Occluders::read(&village.read("camera.bin")[24..]);
-        let paths = HOME.map(|home| Path::new(home, &ground));
-        Self { ground, solids, paths }
+        let stops: [[Vec2; 12]; 2] = serde_json::from_slice(&village.read("stops.json")).expect("任务目标表损坏");
+        let paths = stops.map(|s| Path::new(s[0], &s[1..=5], &ground));
+        let rides = std::array::from_fn(|i| Path::new(paths[i].at(paths[i].length), &stops[i][6..], &ground));
+        Self { ground, solids, paths, rides }
     }
 
     pub fn position(&self, p: Vec2) -> Vec3 {
@@ -110,16 +82,27 @@ impl Walk {
 }
 
 #[test]
-fn both_routes_close_and_stay_on_the_ground() {
+fn original_quest_stops_follow_player_navigation() {
     let village = Village::from_assets(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"), "astc");
     let walk = Walk::load(&village);
-    for (path, home) in walk.paths.iter().zip(HOME) {
-        assert!(path.length > 120. && path.at(0.) == home && path.at(path.length) == home);
-        let mut last = walk.position(home);
-        for &(_, p) in &path.points {
-            let pos = walk.position(p);
-            assert!(pos.is_finite() && (last.y - pos.y).abs() < 0.2, "支撑面不连续 {last:?} → {pos:?}");
-            last = pos;
+    for (path, ride) in walk.paths.iter().zip(&walk.rides) {
+        assert_eq!(path.at(path.length), ride.at(0.));
+        let mut count = 0;
+        for road in [path, ride] {
+            for pair in road.points.windows(2) {
+                let [(_, a), (_, b)] = [pair[0], pair[1]];
+                let n = (a.distance(b) / 0.145).ceil() as usize;
+                let mut last = a;
+                for i in 1..=n {
+                    let p = a.lerp(b, i as f32 / n as f32);
+                    assert!(walk.ground.clear(last, p) && walk.ground.step(last, p - last).distance(p) < 0.0002, "原版玩家路线受阻 {last} {p}");
+                    assert!(walk.ground.stand(p).is_some());
+                    last = p;
+                    count += 1;
+                }
+            }
         }
+        println!("任务路线步行 {:.2} 米、骑行 {:.2} 米，{count} 段检查", path.length, ride.length);
+        assert!(path.length > 150. && ride.length > 630.);
     }
 }

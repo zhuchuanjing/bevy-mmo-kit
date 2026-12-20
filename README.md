@@ -8,7 +8,7 @@ Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from t
 
 ## Offline demo
 
-Run `cargo run --release -p bevy_mmo_demo` to visit [Wolong Village / 卧龙村](bevy_mmo_demo). The camera tours the village, two characters and a pony as the clock advances at 10× speed. Weather, wet surfaces and snow change automatically. All assets ship with the project. No game server is needed.
+Run `cargo run --release -p bevy_mmo_demo` to visit [Wolong Village / 卧龙村](bevy_mmo_demo). The three-minute tour follows the original quest destinations on foot and on horseback, with regional game music, dynamic weather, responsive foliage and a 10× clock between time-of-day cuts. All assets ship with the project. No game server is needed.
 
 ## Weather showcase
 

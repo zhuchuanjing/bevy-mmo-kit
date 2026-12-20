@@ -3,6 +3,7 @@ mod cast;
 mod climate;
 mod river;
 mod route;
+mod sound;
 mod tour;
 mod village;
 
@@ -47,19 +48,24 @@ fn main() {
         MaterialPlugin::<EnvironmentSky>::default(),
         MaterialPlugin::<EnvironmentRain>::default(),
     ))
+    .insert_resource(post::Quality::default())
     .insert_resource(AssetRoot(root))
     .insert_resource(climate::Forecast::new(seed))
     .insert_resource(FogBaseline([0.66, 0.76, 0.83, 32., 195.]))
     .init_resource::<EnvironmentFrame>()
     .init_resource::<tour::Tour>()
+    .init_resource::<cast::Stride>()
+    .init_resource::<sound::Settings>()
+    .add_systems(Last, (sound::weather, sound::music, sound::balance).chain())
     .add_systems(Startup, (village::load, setup, village::spawn, cast::spawn, river::prepare, tour::caption).chain())
     .add_systems(
         Update,
         (
             cast::animate.after(tour::move_camera),
+            cast::vegetation.after(cast::animate).after(climate::ground),
             climate::update,
             climate::ground.after(climate::update),
-            (post::sync, tour::move_camera, post::focus, river::update).chain(),
+            (post::sync, tour::move_camera.after(climate::update), post::focus, river::update).chain(),
             environment::render.after(climate::update).after(tour::move_camera),
             environment::apply_fog.after(climate::update),
             tour::status.after(climate::update),
@@ -82,7 +88,7 @@ fn main() {
         );
     }
     if let Some(dir) = std::env::var_os("WOLONG_CAPTURE_DIR") {
-        app.insert_resource(tour::CaptureDir(PathBuf::from(dir))).add_systems(Last, tour::capture);
+        app.insert_resource(tour::CaptureDir(PathBuf::from(dir))).add_systems(Last, (tour::capture, inspect_effects, sound::trace));
     }
     app.run();
 }
@@ -113,4 +119,31 @@ fn setup(mut commands: Commands, village: Res<Village>) {
     commands.spawn((FocusTarget { height: 0. }, Transform::default()));
     let lighting = serde_json::from_slice(&village.read("post.json")).expect("post.json 光照参数错误");
     post::prepare(&mut commands, camera, sun, lighting);
+}
+
+// 抓帧时核对渲染组件，画质请求和临时生效档位分别记录。
+fn inspect_effects(
+    camera: Single<
+        (
+            Has<bevy::anti_alias::taa::TemporalAntiAliasing>,
+            Has<bevy::post_process::bloom::Bloom>,
+            Has<bevy::post_process::dof::DepthOfField>,
+            Has<bevy::post_process::motion_blur::MotionBlur>,
+            Has<bevy::post_process::auto_exposure::AutoExposure>,
+            Has<bevy::pbr::ScreenSpaceAmbientOcclusion>,
+            Has<bevy::light::VolumetricFog>,
+            Has<bevy::pbr::ContactShadows>,
+        ),
+        With<MainCamera>,
+    >,
+    sun: Single<(&DirectionalLight, Has<bevy::light::VolumetricLight>), With<SceneSun>>,
+    resolution: Res<bevy::light::DirectionalLightShadowMap>,
+    mut previous: Local<Option<([bool; 9], usize)>>,
+) {
+    let (taa, bloom, dof, blur, exposure, ssao, fog, contact) = *camera;
+    let active = ([taa, bloom, dof, blur, exposure, ssao, fog && sun.1, contact, sun.0.shadow_maps_enabled], resolution.size);
+    if *previous != Some(active) {
+        println!("画质实挂 抗锯齿 泛光 景深 运动模糊 自动曝光 SSAO 体积光 接触阴影 级联阴影 {:?} 阴影图 {}", active.0, active.1);
+        *previous = Some(active);
+    }
 }
