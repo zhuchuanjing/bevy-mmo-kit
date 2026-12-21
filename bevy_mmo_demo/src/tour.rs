@@ -336,6 +336,7 @@ mod tests {
             .init_resource::<Tour>()
             .init_resource::<ButtonInput<KeyCode>>()
             .insert_resource(Time::<()>::default())
+            .init_resource::<Time<Real>>()
             .add_systems(Update, move_camera);
         let camera = app.world_mut().spawn((MainCamera, Transform::default())).id();
         let target = app.world_mut().spawn((FocusTarget { height: 0. }, Transform::default())).id();
