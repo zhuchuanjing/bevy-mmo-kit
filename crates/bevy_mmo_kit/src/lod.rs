@@ -510,7 +510,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, prepare);
         let world = app.world_mut();
-        let mesh = world.resource_mut::<Assets<Mesh>>().add(Sphere::new(1.).mesh().ico(3).unwrap());
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().subdivisions(15).build());
         let part = world.spawn((ActorMesh, Mesh3d(mesh), MeshMaterial3d::<Surface>::default())).id();
         app.update();
         let detail = app.world().get::<Detail>(part).expect("刚性角色分件没有接入 LOD");
