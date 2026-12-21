@@ -3,7 +3,7 @@
 //! 曲目表、通道音量、地图坐标与播放适配由游戏侧给出；引擎持有排程状态与规则，
 //! 不读任何游戏的资源目录，也不引用游戏的编号语义。
 use crate::audio::distance_gain;
-use crate::audio_play::{self, Track, Voice, random};
+use crate::audio_play::{self, AudioSink, Track, Voice, random};
 use bevy::{audio::Volume, prelude::*};
 use serde::Deserialize;
 use std::collections::HashMap;

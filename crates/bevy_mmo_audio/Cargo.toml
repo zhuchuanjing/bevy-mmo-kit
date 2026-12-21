@@ -13,3 +13,6 @@ categories = ["game-development", "rendering::data-formats"]
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "audio", "mp3", "wav"] }
 serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"

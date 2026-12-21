@@ -1,10 +1,15 @@
 //! 音频播放层：声源组件、音量平衡、界面音效池、播放进度记录与已加载资源的保活表。
 //! 曲目表、通道音量设置与音效编号由游戏侧给出，引擎不读任何游戏的资源目录。
 use bevy::{
-    audio::{AudioSinkPlayback, AudioSource, Volume},
+    audio::{AudioSource, Volume},
     platform::time::Instant,
     prelude::*,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use bevy::audio::{AudioSink, AudioSinkPlayback};
+#[cfg(target_arch = "wasm32")]
+pub use crate::worklet::AudioSink;
 
 /// 一个声源。`channel` 是游戏侧的音量分组，`gain` 是距离与事件增益。
 #[derive(Component)]
@@ -151,6 +156,8 @@ pub fn prune(mut retained: ResMut<Retained>, sources: Res<Assets<AudioSource>>) 
 
 /// 装上保活表与它的记录、淘汰系统。
 pub fn install(app: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    crate::worklet::install(app);
     app.init_resource::<Retained>().add_systems(Last, (retain, prune).chain());
 }
 

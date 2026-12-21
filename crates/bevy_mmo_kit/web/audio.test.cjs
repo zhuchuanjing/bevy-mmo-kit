@@ -3,6 +3,41 @@ const assert = require("node:assert/strict");
 const {chromium} = require("playwright");
 const {readFileSync} = require("node:fs");
 
+async function testInterrupted(browser) {
+    const page = await browser.newPage();
+    try {
+        const source = readFileSync(require.resolve("./audio.js"), "utf8");
+        await page.route("http://127.0.0.1/interrupted", route => route.fulfill({
+            contentType: "text/html",
+            body: `<button>继续播放</button><script type="module">
+            ${source}
+            window.AudioContext = class extends EventTarget {
+                state = "interrupted";
+                attempts = 0;
+                resume() { this.attempts++; return Promise.resolve(); }
+                suspend() { this.state = "suspended"; return Promise.resolve(); }
+            };
+            window.game = new (installAudioGesture())();
+            game.resume();
+            window.dispatchEvent(new PointerEvent("pointerdown"));
+            </script>`,
+        }));
+        await page.goto("http://127.0.0.1/interrupted");
+        await page.waitForFunction(() => window.game);
+        assert.equal(await page.evaluate(() => game.attempts), 1);
+        await page.getByRole("button").click();
+        assert(await page.evaluate(() => game.attempts > 1), "可信输入必须恢复 Safari interrupted 状态");
+        const suspended = await page.evaluate(async () => {
+            await game.suspend();
+            return game.attempts;
+        });
+        await page.getByRole("button").click();
+        assert.equal(await page.evaluate(() => game.attempts), suspended);
+    } finally {
+        await page.close();
+    }
+}
+
 async function testStartup(browser) {
     const context = await browser.newContext();
     const origin = "http://127.0.0.1";
@@ -14,7 +49,7 @@ async function testStartup(browser) {
         await context.route(origin + "/**", async route => {
             const url = new URL(route.request().url());
             if (url.pathname === "/parent") {
-                const src = url.searchParams.has("port") ? "/game?port" : "/game";
+                const src = url.searchParams.has("missing-node") ? "/game?missing-node" : "/game";
                 return route.fulfill({contentType: "text/html", body: `<iframe src="${src}"></iframe>`});
             }
             if (url.pathname === "/game") {
@@ -27,11 +62,11 @@ async function testStartup(browser) {
                         <script type="module">
                         import {createPage} from "/page.js";
                         ${missingNode ? 'Object.defineProperty(window, "AudioWorkletNode", {value: undefined});' : ''}
-                        createPage({requireAudioWorklet: true, allowPortAudio: ${url.searchParams.has("port")}}).start(() => {});
+                        createPage({requireAudioWorklet: true}).start(() => {});
                         </script>`,
                 });
             }
-            if (["/page.js", "/transport.js"].includes(url.pathname)) {
+            if (["/page.js", "/transport.js", "/audio.js", "/audio-mixer.js"].includes(url.pathname)) {
                 return route.fulfill({contentType: "text/javascript", body: readFileSync(__dirname + url.pathname)});
             }
             if (url.pathname === "/backend.js") {
@@ -47,35 +82,25 @@ async function testStartup(browser) {
         const page = await context.newPage();
         await page.goto(origin + "/parent");
         const frame = page.frameLocator("iframe");
-        const independent = frame.getByRole("link", {name: "在新标签页打开游戏"});
-        await independent.waitFor();
-        const embeddedReport = await frame.locator("#diag-text").inputValue();
-        assert.match(embeddedReport, /打开方式：嵌入页面/);
-        assert.match(embeddedReport, /跨源隔离=无，SharedArrayBuffer=无/);
-        assert.equal(await independent.getAttribute("target"), "_blank");
+        const embedded = frame.locator("#diag-text");
+        await page.frame({url: /\/game$/}).waitForFunction(() =>
+            document.querySelector("#diag-text")?.value.includes("测试未启用图形后端"));
+        assert.match(await embedded.inputValue(), /打开方式：嵌入页面/);
+        assert.match(await embedded.inputValue(), /音频传输：可转移缓冲区 AudioWorklet/);
+        assert.match(await embedded.inputValue(), /跨源隔离=无，SharedArrayBuffer=无/);
+
         const direct = await context.newPage();
-        await direct.goto(await independent.getAttribute("href"));
+        await direct.goto(origin + "/game");
         const directReport = direct.locator("#diag-text");
-        await direct.waitForFunction(() => document.querySelector("#diag-text")?.value.includes("已进入登录场景"));
-        assert.match(await directReport.inputValue(), /探测图形后端与读取资源清单/);
+        await direct.waitForFunction(() => document.querySelector("#diag-text")?.value.includes("测试未启用图形后端"));
+        assert.match(await directReport.inputValue(), /音频传输：共享缓冲区 AudioWorklet/);
         assert.equal(await direct.evaluate(() => crossOriginIsolated), true);
 
-        await direct.goto(origin + "/game?missing-node");
-        await direct.waitForFunction(() => document.querySelector("#diag-text")?.value.includes("已进入登录场景"));
-        const missing = await directReport.inputValue();
-        assert.match(missing, /独立音频线程不可用，缺少 AudioWorkletNode。/);
-        assert.match(missing, /打开方式：独立页面/);
-        assert.match(missing, /跨源隔离=有，SharedArrayBuffer=有/);
-
-        await page.goto(origin + "/parent?port");
-        const portReport = frame.locator("#diag-text");
-        await portReport.waitFor();
-        await page.frame({url: /\/game\?port$/}).waitForFunction(() =>
-            document.querySelector("#diag-text")?.value.includes("测试未启用图形后端"));
-        const port = await portReport.inputValue();
-        assert.match(port, /跨源隔离=无，SharedArrayBuffer=无/);
-        assert.match(port, /音频输出：消息缓冲 AudioWorklet/);
-        assert.match(port, /探测图形后端与读取资源清单/);
+        await page.goto(origin + "/parent?missing-node");
+        const independent = frame.getByRole("link", {name: "在新标签页打开游戏"});
+        await independent.waitFor();
+        assert.equal(await independent.getAttribute("target"), "_blank");
+        assert.match(await embedded.inputValue(), /独立音频线程不可用，缺少 AudioWorkletNode。/);
     } finally {
         await context.close();
     }
@@ -151,5 +176,6 @@ async function test(browser, input) {
     try {
         for (const input of ["mouse", "keyboard", "touch"]) await test(browser, input);
         await testStartup(browser);
+        await testInterrupted(browser);
     } finally { await browser.close(); }
 })().catch(error => {console.error(error); process.exitCode = 1;});

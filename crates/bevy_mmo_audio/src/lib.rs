@@ -5,3 +5,6 @@
 pub mod audio;
 pub mod audio_play;
 pub mod audio_scene;
+
+#[cfg(target_arch = "wasm32")]
+mod worklet;

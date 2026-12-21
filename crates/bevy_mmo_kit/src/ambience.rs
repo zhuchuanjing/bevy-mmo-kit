@@ -1,7 +1,10 @@
 //! 把世界环境帧与运动相位混入场景声。音色由程序生成，用户音量由宿主提供。
 use crate::world_environment::Frame;
+use crate::audio_play::AudioSink;
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::audio::AudioSinkPlayback;
 use bevy::{
-    audio::{AudioSinkPlayback, Volume},
+    audio::Volume,
     ecs::system::SystemParam,
     prelude::*,
 };
