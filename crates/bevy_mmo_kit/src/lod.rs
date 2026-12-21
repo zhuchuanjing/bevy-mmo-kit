@@ -447,7 +447,6 @@ mod tests {
 
     #[test]
     fn independent_shadow_tracks_the_light_switch() {
-        use bevy::camera::visibility::SetViewVisibility;
         use bevy::mesh::PrimitiveTopology;
 
         let mut app = App::new();
@@ -465,10 +464,8 @@ mod tests {
             center: Vec3::ZERO,
             half: Vec3::ONE,
         });
-        let mut visible = ViewVisibility::HIDDEN;
-        visible.set_visible();
         let object = world.spawn((
-            Mesh3d(full.clone()), visible,
+            Mesh3d(full.clone()), ViewVisibility::VISIBLE,
             Detail { levels, tier: 0, shadow: 0, proxy: None, casts: true, static_view: 0 },
         )).id();
 
