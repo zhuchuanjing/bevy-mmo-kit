@@ -13,7 +13,7 @@ use bevy::{
     asset::AssetEventSystems,
     camera::{
         primitives::{Aabb, MeshAabb},
-        visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, RenderLayers, VisibilityRange, VisibilitySystems},
+        visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, RenderLayers, ViewVisibility, VisibilityRange, VisibilitySystems},
     },
     light::NotShadowCaster,
     mesh::skinning::{entity_aabb_from_skinned_mesh_bounds, SkinnedMesh, SkinnedMeshInverseBindposes},
@@ -151,7 +151,7 @@ type Materials<'a> = (
 
 fn prepare(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<Assets<Mesh>>,
     mut shared: Local<HashMap<AssetId<Mesh>, Weak<Levels>>>,
     added: Query<
         (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Materials),
@@ -227,12 +227,20 @@ fn switch(
     mut meshes: ResMut<Assets<Mesh>>,
     transforms: bevy::transform::helper::TransformHelper,
     camera: Single<(&Transform, &Projection), With<MainCamera>>,
-    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>)>,
-    mut proxies: Query<&mut Mesh3d, Without<Detail>>,
+    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
+    mut proxies: Query<(&mut Mesh3d, Option<&ViewVisibility>), Without<Detail>>,
 ) {
     let eye = camera.0.translation;
     let scale = scale(camera.1);
-    for (id, transform, mut mesh, mut detail, mats, range, skin) in &mut objects {
+    for (id, transform, mut mesh, mut detail, mats, range, skin, visibility) in &mut objects {
+        // 这里处于本帧剔除之前。沿用上帧主视图、倒影和投影的可见性，避免为整个地图
+        // 上传无人看到的网格。刚进入视野时保留已有网格，下一帧切换到计算出的档位。
+        let was_visible = visibility.is_none_or(|v| v.get()) || detail.proxy.is_some_and(|id| {
+            proxies.get(id).is_ok_and(|(_, v)| v.is_none_or(|v| v.get()))
+        });
+        if !was_visible && detail.tier == 0 && detail.shadow == 0 {
+            continue;
+        }
         let levels = &detail.levels;
         let d = if levels.kind == Kind::Actor {
             // 新角色在本帧的层级传播之前还没有有效的世界坐标。只在创建时沿父链求一次。
@@ -249,6 +257,14 @@ fn switch(
         let ranges = levels.kind.ranges();
         let visual = tier(detail.tier, d * scale, ranges);
         let shadow = if detail.casts { tier(detail.shadow, d, [ranges[0] * 0.60, ranges[1] * 0.60]) } else { 0 };
+        let (visual, shadow) = if was_visible {
+            (visual, shadow)
+        } else if visual < detail.tier || shadow < detail.shadow {
+            // 相机传送到物件旁时，立即恢复原网格和原投影，避免近景露出旧远景档。
+            (0, 0)
+        } else {
+            continue;
+        };
         if visual == detail.tier && shadow == detail.shadow {
             continue;
         }
@@ -264,7 +280,7 @@ fn switch(
                 commands.entity(id).remove::<NotShadowCaster>();
             }
         } else if let Some(proxy) = detail.proxy {
-            if let Ok(mut mesh) = proxies.get_mut(proxy) {
+            if let Ok((mut mesh, _)) = proxies.get_mut(proxy) {
                 mesh.0 = caster.clone();
             }
         } else {
@@ -349,6 +365,45 @@ mod tests {
         assert_eq!(*levels.select(1, &mut meshes), medium);
         levels.select(2, &mut meshes);
         assert_eq!(meshes.len(), 3);
+    }
+
+    #[test]
+    fn offscreen_levels_are_not_uploaded_and_teleport_restores_full_mesh() {
+        use bevy::camera::visibility::SetViewVisibility;
+        use bevy::mesh::PrimitiveTopology;
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, switch);
+        let world = app.world_mut();
+        let camera = world.spawn((MainCamera, Transform::from_xyz(100., 0., 0.),
+            Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() }))).id();
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let full = meshes.add(Mesh::new(PrimitiveTopology::TriangleList, default()));
+        let far = meshes.reserve_handle();
+        let levels = Arc::new(Levels {
+            kind: Kind::Prop,
+            mesh: [full.clone(), full.clone(), far.clone()],
+            pending: Mutex::new([None, Some(Mesh::new(PrimitiveTopology::TriangleList, default()))]),
+            center: Vec3::ZERO,
+            half: Vec3::ONE,
+        });
+        let object = world.spawn((
+            Mesh3d(full.clone()),
+            ViewVisibility::HIDDEN,
+            Detail { levels, tier: 0, shadow: 0, proxy: None, casts: false },
+        )).id();
+
+        app.update();
+        assert!(app.world().resource::<Assets<Mesh>>().get(&far).is_none());
+        app.world_mut().get_mut::<ViewVisibility>(object).unwrap().set_visible();
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(object).unwrap().0, far);
+
+        let world = app.world_mut();
+        *world.get_mut::<ViewVisibility>(object).unwrap() = ViewVisibility::HIDDEN;
+        world.get_mut::<Transform>(camera).unwrap().translation = Vec3::X * 3.;
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(object).unwrap().0, full);
     }
 
     #[test]
