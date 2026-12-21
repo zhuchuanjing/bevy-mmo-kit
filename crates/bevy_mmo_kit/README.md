@@ -47,8 +47,10 @@ Add `lod::LodPlugin` once to the app with a single perspective `MainCamera` and 
 the same executable with `BEVY_MMO_LOD=0` to disable the plugin.
 
 The plugin prepares two reduced meshes from each eligible landscape or skinned
-mesh as it enters the scene. The renderer uploads each alternate mesh when first
-selected, then retains it for later transitions. Terrain preserves every tile edge. Grass uses stable groups of
+mesh as it enters the scene. The renderer uploads alternate meshes for objects
+marked visible by a camera or shadow pass. A newly visible object keeps its
+existing mesh for one frame. Uploaded meshes remain available for later
+transitions. Terrain preserves every tile edge. Grass uses stable groups of
 stems. Building, canopy and skinned meshes reuse the original vertex attributes.
 Picking and navigation keep the source data. The main view and reflections share
 one visual mesh. Directional shadows can select a different mesh on reserved layer 31.
