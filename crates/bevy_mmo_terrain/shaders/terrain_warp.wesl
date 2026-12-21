@@ -37,11 +37,14 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
-// 重复采样前缩小坐标范围，避免部分 WebGL2 设备在大坐标上丢失小数精度。
-// 继续使用未取整坐标的梯度，跨周期的 mip 选择保持连续。
-fn repeat_uv(uv: vec2<f32>) -> vec2<f32> {
-    @if(WEBGL2) return fract(uv);
-    @else return uv;
+// 取整周期只需要整数精度，采样的小数从原位置减去整周期后再计算。
+// 继续使用原坐标的梯度，跨周期时保持 mip 连续。
+fn repeat_uv(position: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
+    @if(WEBGL2) {
+        let cycles = round(position * frequency);
+        return fract((position - cycles * scale) * frequency);
+    }
+    @else return position * frequency;
 }
 
 struct GroundFootprint {
@@ -59,13 +62,13 @@ fn micro_materials(p: GroundFootprint, rock: f32, earth: f32, leaf: f32) -> Grou
     var surface=vec4<f32>(0.);
     var leaf_occlusion=0.;
     if rock>0. {
-        surface+=rock*textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv*1.35),0,p.dx*1.35,p.dy*1.35);
+        surface+=rock*textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv,vec2<f32>(1./1.35),vec2<f32>(1.35)),0,p.dx*1.35,p.dy*1.35);
     }
     if earth>0. {
-        surface+=earth*textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv*1.03),1,p.dx*1.03,p.dy*1.03);
+        surface+=earth*textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv,vec2<f32>(1./1.03),vec2<f32>(1.03)),1,p.dx*1.03,p.dy*1.03);
     }
     if leaf>0. {
-        let litter=textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv*1.14),3,p.dx*1.14,p.dy*1.14);
+        let litter=textureSampleGrad(micro,micro_sampler,repeat_uv(p.uv,vec2<f32>(1./1.14),vec2<f32>(1.14)),3,p.dx*1.14,p.dy*1.14);
         surface+=leaf*litter;
         leaf_occlusion=litter.a;
     }
@@ -92,7 +95,7 @@ fn layer_color(layer:i32, weight:f32, scale:f32, p:GroundFootprint)->vec3<f32>{
 @else
         let tile_scale=vec2<f32>(scale);
         let frequency=1./tile_scale;
-        return textureSampleGrad(layers,tile_sampler,repeat_uv(p.uv*frequency),layer,p.dx*frequency,p.dy*frequency).rgb*weight;
+        return textureSampleGrad(layers,tile_sampler,repeat_uv(p.uv,tile_scale,frequency),layer,p.dx*frequency,p.dy*frequency).rgb*weight;
     }
     return vec3<f32>(0.);
 }
@@ -127,13 +130,13 @@ fn surface_layers(blends:array<vec4<f32>,BLEND_COUNT>, count:i32, p:GroundFootpr
 }
 @else
             let offset=vec2<f32>(0.);
-            let uv=(p.uv+offset)*frequency;
+            let uv=repeat_uv(p.uv+offset,layer.xy,frequency);
             let dx=p.dx*frequency;
             let dy=p.dy*frequency;
             if layer.z>0. {
-                color+=textureSampleGrad(layers,tile_sampler,repeat_uv(uv),slot,dx,dy).rgb*weight;
+                color+=textureSampleGrad(layers,tile_sampler,uv,slot,dx,dy).rgb*weight;
             } else {
-                color+=textureSampleGrad(small_layers,tile_sampler,repeat_uv(uv),slot,dx,dy).rgb*weight;
+                color+=textureSampleGrad(small_layers,tile_sampler,uv,slot,dx,dy).rgb*weight;
             }
         }
     }

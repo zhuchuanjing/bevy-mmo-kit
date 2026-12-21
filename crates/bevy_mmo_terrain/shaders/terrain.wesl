@@ -37,11 +37,14 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
-// 重复采样前缩小坐标范围，避免部分 WebGL2 设备在大坐标上丢失小数精度。
-// 继续使用未取整坐标的梯度，跨周期的 mip 选择保持连续。
-fn repeat_uv(uv: vec2<f32>) -> vec2<f32> {
-    @if(WEBGL2) return fract(uv);
-    @else return uv;
+// 取整周期只需要整数精度，采样的小数从原位置减去整周期后再计算。
+// 继续使用原坐标的梯度，跨周期时保持 mip 连续。
+fn repeat_uv(position: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
+    @if(WEBGL2) {
+        let cycles = round(position * frequency);
+        return fract((position - cycles * scale) * frequency);
+    }
+    @else return position * frequency;
 }
 
 @if(!TERRAIN_GROUPS)
@@ -64,7 +67,7 @@ fn layer_color(layer:i32, weight:f32, scale:f32, tile:vec2<f32>, dx:vec2<f32>, d
 @else
         let tile_scale=vec2<f32>(scale);
         let tiling=vec2<f32>(1.)/tile_scale;
-        return textureSampleGrad(layers,tile_sampler,repeat_uv(tile*tiling),layer,dx*tiling,dy*tiling).rgb*weight;
+        return textureSampleGrad(layers,tile_sampler,repeat_uv(tile,tile_scale,tiling),layer,dx*tiling,dy*tiling).rgb*weight;
     }
     return vec3<f32>(0.);
 }
@@ -95,14 +98,16 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
             let scale=layer.xy;
 @if(TERRAIN_OFFSETS) {
             let pair=terrain.origins[i/2];
-            let layer_uv=(tile+select(pair.xy,pair.zw,i%2==1))/scale;
+            let tile_position=tile+select(pair.xy,pair.zw,i%2==1);
 }
 @else
-            let layer_uv=tile/scale;
+            let tile_position=tile;
+            @if(WEBGL2) let layer_uv=repeat_uv(tile_position,scale,1./scale);
+            @else let layer_uv=tile_position/scale;
             if layer.z>0. {
-                color+=textureSampleGrad(layers,tile_sampler,repeat_uv(layer_uv),slot,dx/scale,dy/scale).rgb*weight;
+                color+=textureSampleGrad(layers,tile_sampler,layer_uv,slot,dx/scale,dy/scale).rgb*weight;
             } else {
-                color+=textureSampleGrad(small_layers,tile_sampler,repeat_uv(layer_uv),slot,dx/scale,dy/scale).rgb*weight;
+                color+=textureSampleGrad(small_layers,tile_sampler,layer_uv,slot,dx/scale,dy/scale).rgb*weight;
             }
             rock_weight+=layer.w*weight;
         }
@@ -175,10 +180,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     if detail_fade>0. {
         var sample=vec4<f32>(0.);
         if stone>0. {
-            sample+=stone*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz*1.35),0,px.xz*1.35,py.xz*1.35);
+            sample+=stone*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz,vec2<f32>(1./1.35),vec2<f32>(1.35)),0,px.xz*1.35,py.xz*1.35);
         }
         if stone<1. {
-            sample+=(1.-stone)*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz*0.86),1,px.xz*0.86,py.xz*0.86);
+            sample+=(1.-stone)*textureSampleGrad(micro,micro_sampler,repeat_uv(world.xz,vec2<f32>(1./0.86),vec2<f32>(0.86)),1,px.xz*0.86,py.xz*0.86);
         }
         roughness=mix(roughness,sample.b,detail_fade);
         occlusion=mix(1.,sample.a,detail_fade);

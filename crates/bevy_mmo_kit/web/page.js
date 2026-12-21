@@ -607,6 +607,7 @@ export function createPage(config) {
     };
     // 画布失焦或捕获中断时，松开可能发生在游戏以外。
     let mousePointer;
+    let canvasHadFocus = false;
     canvas.addEventListener("pointerdown", event => {
         if (event.pointerType === "mouse") mousePointer = event.pointerId;
     });
@@ -619,8 +620,24 @@ export function createPage(config) {
         mousePointer = undefined;
         mouseCancelled = true;
     }
+    function suspendMouse() {
+        if (document.activeElement === canvas) canvasHadFocus = true;
+        cancelMouse();
+    }
+    function resumeMouse() {
+        if (document.hidden || !document.hasFocus()) return;
+        if (canvasHadFocus && document.activeElement === document.body) {
+            canvas.focus({preventScroll: true});
+        }
+        canvasHadFocus = false;
+    }
     canvas.addEventListener("blur", cancelMouse);
-    window.addEventListener("blur", cancelMouse);
+    window.addEventListener("blur", suspendMouse);
+    window.addEventListener("focus", resumeMouse);
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) suspendMouse();
+        else resumeMouse();
+    });
     canvas.addEventListener("pointercancel", event => {
         if (event.pointerType === "mouse") cancelMouse();
     });

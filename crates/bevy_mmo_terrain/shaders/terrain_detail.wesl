@@ -37,11 +37,14 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
-// 重复采样前缩小坐标范围，避免部分 WebGL2 设备在大坐标上丢失小数精度。
-// 继续使用未取整坐标的梯度，跨周期的 mip 选择保持连续。
-fn repeat_uv(uv: vec2<f32>) -> vec2<f32> {
-    @if(WEBGL2) return fract(uv);
-    @else return uv;
+// 取整周期只需要整数精度，采样的小数从原位置减去整周期后再计算。
+// 继续使用原坐标的梯度，跨周期时保持 mip 连续。
+fn repeat_uv(position: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
+    @if(WEBGL2) {
+        let cycles = round(position * frequency);
+        return fract((position - cycles * scale) * frequency);
+    }
+    @else return position * frequency;
 }
 
 struct GroundProjection {
@@ -58,19 +61,19 @@ fn ground_projection(position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: 
     return GroundProjection(position, dx, dy, vec3<f32>(side * x_axis, 1. - side, side * (1. - x_axis)));
 }
 
-fn ground_sample(tex: texture_2d_array<f32>, samp: sampler, layer: i32, frequency: vec2<f32>, offset: vec2<f32>, p: GroundProjection) -> vec4<f32> {
+fn ground_sample(tex: texture_2d_array<f32>, samp: sampler, layer: i32, scale: vec2<f32>, frequency: vec2<f32>, offset: vec2<f32>, p: GroundProjection) -> vec4<f32> {
     if p.weights.y == 1. {
-        return textureSampleGrad(tex, samp, repeat_uv((p.position.xz + offset) * frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        return textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     var color = vec4<f32>(0.);
     if p.weights.y > 0. {
-        color += p.weights.y * textureSampleGrad(tex, samp, repeat_uv((p.position.xz + offset) * frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        color += p.weights.y * textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     if p.weights.x > 0. {
-        color += p.weights.x * textureSampleGrad(tex, samp, repeat_uv((p.position.yz + offset) * frequency), layer, p.dx.yz * frequency, p.dy.yz * frequency);
+        color += p.weights.x * textureSampleGrad(tex, samp, repeat_uv(p.position.yz + offset, scale, frequency), layer, p.dx.yz * frequency, p.dy.yz * frequency);
     }
     if p.weights.z > 0. {
-        color += p.weights.z * textureSampleGrad(tex, samp, repeat_uv((p.position.xy + offset) * frequency), layer, p.dx.xy * frequency, p.dy.xy * frequency);
+        color += p.weights.z * textureSampleGrad(tex, samp, repeat_uv(p.position.xy + offset, scale, frequency), layer, p.dx.xy * frequency, p.dy.xy * frequency);
     }
     return color;
 }
@@ -94,7 +97,7 @@ fn layer_color(layer:i32, weight:f32, scale:f32, p:GroundProjection)->vec3<f32>{
         let tile_scale=vec2<f32>(scale,terrain.scales_y[layer/4][layer%4]);
 @else
         let tile_scale=vec2<f32>(scale);
-        return ground_sample(layers,tile_sampler,layer,1./tile_scale,vec2<f32>(0.),p).rgb*weight;
+        return ground_sample(layers,tile_sampler,layer,tile_scale,1./tile_scale,vec2<f32>(0.),p).rgb*weight;
     }
     return vec3<f32>(0.);
 }
@@ -129,9 +132,9 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 @else
             let offset=vec2<f32>(0.);
             if layer.z>0. {
-                color+=ground_sample(layers,tile_sampler,slot,frequency,offset,projection).rgb*weight;
+                color+=ground_sample(layers,tile_sampler,slot,layer.xy,frequency,offset,projection).rgb*weight;
             } else {
-                color+=ground_sample(small_layers,tile_sampler,slot,frequency,offset,projection).rgb*weight;
+                color+=ground_sample(small_layers,tile_sampler,slot,layer.xy,frequency,offset,projection).rgb*weight;
             }
             rock_weight+=layer.w*weight;
         }
@@ -205,13 +208,13 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     if detail_fade>0. {
         var sample=vec4<f32>(0.);
         if rock>0. {
-            sample+=rock*ground_sample(micro,micro_sampler,0,vec2<f32>(1.35),vec2<f32>(0.),projection);
+            sample+=rock*ground_sample(micro,micro_sampler,0,vec2<f32>(1./1.35),vec2<f32>(1.35),vec2<f32>(0.),projection);
         }
         if leaf_cover<1. && rock<1. {
-            sample+=(1.-leaf_cover)*(1.-rock)*ground_sample(micro,micro_sampler,1,vec2<f32>(1.03),vec2<f32>(0.),projection);
+            sample+=(1.-leaf_cover)*(1.-rock)*ground_sample(micro,micro_sampler,1,vec2<f32>(1./1.03),vec2<f32>(1.03),vec2<f32>(0.),projection);
         }
         if leaf_cover>0. {
-            let litter=ground_sample(micro,micro_sampler,3,vec2<f32>(1.14),vec2<f32>(0.),projection);
+            let litter=ground_sample(micro,micro_sampler,3,vec2<f32>(1./1.14),vec2<f32>(1.14),vec2<f32>(0.),projection);
             sample+=leaf_cover*(1.-rock)*litter;
             litter_consistency=smoothstep(0.84,0.91,litter.a);
         }
