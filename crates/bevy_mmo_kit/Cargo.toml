@@ -16,6 +16,7 @@ webgpu-web = ["bevy/webgpu", "bevy_mmo_render/webgpu-web"]
 webgl-web = ["bevy/webgl2", "bevy_mmo_render/webgl-web"]
 
 [dependencies]
+meshopt-rs = { version = "=0.1.2", features = ["experimental"] }
 bevy_mmo_audio = { version = "0.2", path = "../bevy_mmo_audio" }
 bevy_mmo_avatar = { version = "0.2.1", path = "../bevy_mmo_avatar" }
 bevy_mmo_camera = { version = "0.1.2", path = "../bevy_mmo_camera" }
