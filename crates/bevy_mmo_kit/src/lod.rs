@@ -198,6 +198,7 @@ fn tier(old: usize, d: f32, ranges: [f32; 2]) -> usize {
 
 fn switch(
     mut commands: Commands,
+    transforms: bevy::transform::helper::TransformHelper,
     camera: Single<(&Transform, &Projection), With<MainCamera>>,
     mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>)>,
     mut proxies: Query<&mut Mesh3d, Without<Detail>>,
@@ -207,7 +208,14 @@ fn switch(
     for (id, transform, mut mesh, mut detail, mats, range, skin) in &mut objects {
         let levels = &detail.levels;
         let d = if levels.kind == Kind::Actor {
-            eye.distance(transform.translation())
+            // 新角色在本帧的层级传播之前还没有有效的世界坐标。只在创建时沿父链求一次。
+            let position = if detail.is_added() {
+                let Ok(current) = transforms.compute_global_transform(id) else { continue };
+                current.translation()
+            } else {
+                transform.translation()
+            };
+            eye.distance(position)
         } else {
             ((eye - levels.center).abs() - levels.half).max(Vec3::ZERO).length()
         };
@@ -289,6 +297,24 @@ mod tests {
             }
         }
         assert_eq!(updates, [60, 24, 12]);
+    }
+
+    #[test]
+    fn first_frame_uses_actor_hierarchy() {
+        let mut app = App::new();
+        app.add_systems(PostUpdate, switch);
+        let world = app.world_mut();
+        world.spawn((MainCamera, Transform::from_xyz(500., 0., 0.), Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() })));
+        let root = world.spawn(Transform::from_xyz(500., 0., 0.)).id();
+        let levels = Arc::new(Levels { kind: Kind::Actor, mesh: default(), center: Vec3::ZERO, half: Vec3::ONE });
+        let actors = [3., 40., 90.].map(|z| {
+            world.spawn((
+                ChildOf(root), Transform::from_xyz(0., 0., z), Mesh3d::default(),
+                Detail { levels: levels.clone(), tier: 0, shadow: 0, proxy: None, casts: false },
+            )).id()
+        });
+        app.update();
+        assert_eq!(actors.map(|id| app.world().get::<Detail>(id).unwrap().tier), [0, 1, 2]);
     }
 
     #[test]
