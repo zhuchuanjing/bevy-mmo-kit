@@ -56,6 +56,7 @@ fn mount_at(path: &Path) -> f32 {
 
 pub fn move_camera(
     time: Res<Time>,
+    real_time: Res<Time<Real>>,
     bench: Option<Res<bevy_mmo_kit::benchmark::Benchmark>>,
     frame: Res<EnvironmentFrame>,
     walk: Res<Walk>,
@@ -68,15 +69,10 @@ pub fn move_camera(
 ) {
     let path = &walk.paths[tour.runner];
     let ride_start = mount_at(path);
-    if tour.is_added() && let Some(bench) = bench {
-        match bench.scene() {
-            "shore" => {
-                tour.t = -2.;
-                tour.paused = true;
-            }
-            "route" => tour.t = OPEN,
-            _ => {}
-        }
+    let bench_scene = bench.as_deref().map(bevy_mmo_kit::benchmark::Benchmark::scene);
+    if tour.is_added() && bench_scene == Some("shore") {
+        tour.t = -2.;
+        tour.paused = true;
     }
     if tour.is_added()
         && let Ok(raw) = std::env::var("WOLONG_RIDE_AT")
@@ -109,7 +105,12 @@ pub fn move_camera(
             tour.paused = paused;
         }
     }
-    if !tour.paused {
+    if bench_scene == Some("route") {
+        let cursor = OPEN + real_time.elapsed_secs();
+        tour.t = cursor % PERIOD;
+        tour.runner = (cursor / PERIOD) as usize % walk.paths.len();
+        tour.paused = false;
+    } else if !tour.paused {
         tour.t += time.delta_secs();
         if tour.t >= PERIOD {
             tour.t -= PERIOD;
