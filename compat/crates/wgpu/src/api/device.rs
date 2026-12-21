@@ -258,6 +258,17 @@ impl Device {
         RenderPipeline { inner: pipeline }
     }
 
+    /// Creates a render pipeline through the browser WebGPU asynchronous API.
+    /// Returns `None` on devices using another backend.
+    #[cfg(webgpu)]
+    pub fn create_browser_render_pipeline_async(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Option<impl Future<Output = Result<RenderPipeline, String>> + use<>> {
+        let future = self.inner.as_webgpu_opt()?.begin_render_pipeline_compilation(desc);
+        Some(async move { future.await.map(|inner| RenderPipeline { inner }) })
+    }
+
     /// Creates a mesh shader based [`RenderPipeline`].
     #[must_use]
     pub fn create_mesh_pipeline(&self, desc: &MeshPipelineDescriptor<'_>) -> RenderPipeline {
@@ -270,6 +281,17 @@ impl Device {
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
         let pipeline = self.inner.create_compute_pipeline(desc);
         ComputePipeline { inner: pipeline }
+    }
+
+    /// Creates a compute pipeline through the browser WebGPU asynchronous API.
+    /// Returns `None` on devices using another backend.
+    #[cfg(webgpu)]
+    pub fn create_browser_compute_pipeline_async(
+        &self,
+        desc: &ComputePipelineDescriptor<'_>,
+    ) -> Option<impl Future<Output = Result<ComputePipeline, String>> + use<>> {
+        let future = self.inner.as_webgpu_opt()?.begin_compute_pipeline_compilation(desc);
+        Some(async move { future.await.map(|inner| ComputePipeline { inner }) })
     }
 
     /// Creates a [`Buffer`].
