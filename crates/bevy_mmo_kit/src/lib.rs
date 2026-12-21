@@ -1,5 +1,6 @@
 //! 通用插件、资源及各模块的统一入口。
 
+pub mod lod;
 pub mod trail;
 pub mod ambience;
 pub use bevy_mmo_audio::{audio, audio_play, audio_scene};

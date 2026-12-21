@@ -72,6 +72,7 @@ pub fn spawn(
 pub fn animate(
     time: Res<Time>,
     tour: Res<crate::tour::Tour>,
+    view: Option<Res<bevy_mmo_kit::lod::LodView>>,
     mut actors: Query<(&Pose, &mut Transform)>,
     mut joints: Query<&mut Transform, Without<Pose>>,
     mut stride: ResMut<Stride>,
@@ -119,6 +120,10 @@ pub fn animate(
                 seat = bevy_mmo_kit::trail::joint_position(saddle, &actor.nodes, |i| motion.pose(i, &actor.nodes[i]));
             }
             root.set_if_neq(pose);
+            // 跟拍对象、骑手和鞍点始终逐帧同步，村口远处待机人物按距离采样。
+            if !active && view.as_ref().is_some_and(|v| !v.sample(&time, pose.translation, actor.index as u64)) {
+                continue;
+            }
             for (i, (bone, &joint)) in actor.nodes.iter().zip(&actor.joints).enumerate() {
                 joints.get_mut(joint).unwrap().set_if_neq(motion.pose(i, bone));
             }

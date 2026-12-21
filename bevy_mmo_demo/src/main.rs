@@ -39,6 +39,7 @@ fn main() {
     }))
     .add_plugins((
         EngineShaders,
+        bevy_mmo_kit::lod::LodPlugin,
         WaterPlugin,
         post::PostPlugin,
         MaterialPlugin::<TerrainMaterial>::default(),
