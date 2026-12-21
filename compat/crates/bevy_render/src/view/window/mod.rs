@@ -262,12 +262,16 @@ pub fn prepare_windows(
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
     #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
-    if !crate::browser_can_present() {
+    {
+        // 浏览器的画布纹理只能在当前帧提交。取得纹理后若开始编译管线，
+        // 这一帧可能跳过提交，下一帧必须重新取得纹理。
         for (_, mut window, _) in &mut windows {
-            drop(window.swap_chain_texture.take());
-            drop(window.swap_chain_texture_view.take());
+            window.swap_chain_texture = None;
+            window.swap_chain_texture_view = None;
         }
-        return;
+        if !crate::browser_can_present() {
+            return;
+        }
     }
 
     for (main_entity, mut window, maybe_surface_data) in &mut windows {
