@@ -834,7 +834,7 @@ export function createPage(config) {
             @fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {
                 return textureLoad(img,vec2i(p.xy),0);
             }`});
-        const pipeline = device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"vs"},
+        const pipeline = await device.createRenderPipelineAsync({layout:"auto",vertex:{module,entryPoint:"vs"},
             fragment:{module,entryPoint:"fs",targets:[{format}]}});
         const encoder=device.createCommandEncoder();
         const pass=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),

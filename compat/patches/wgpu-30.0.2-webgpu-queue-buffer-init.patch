@@ -1,0 +1,51 @@
+diff --git a/src/util/device.rs b/src/util/device.rs
+--- a/src/util/device.rs
++++ b/src/util/device.rs
+@@ -58,6 +58,47 @@ impl DeviceExt for crate::Device {
+             let padded_size =
+                 ((unpadded_size + align_mask) & !align_mask).max(crate::COPY_BUFFER_ALIGNMENT);
+
++            // WebKit implements getMappedRange as synchronous GPU-process IPC.
++            // An upload needs to move bytes to the GPU only, so keep the queue
++            // ordered without waiting for a mapped range from the GPU process.
++            #[cfg(webgpu)]
++            if let Some(device) = self.as_webgpu() {
++                if !descriptor
++                    .usage
++                    .intersects(wgt::BufferUsages::MAP_READ | wgt::BufferUsages::MAP_WRITE)
++                {
++                    let buffer = self.create_buffer(&crate::BufferDescriptor {
++                        label: descriptor.label,
++                        size: padded_size,
++                        usage: descriptor.usage | wgt::BufferUsages::COPY_DST,
++                        mapped_at_creation: false,
++                    });
++                    let buffer_handle = buffer.as_webgpu().unwrap();
++                    let padded_contents;
++                    let contents = if padded_size == unpadded_size {
++                        descriptor.contents
++                    } else {
++                        padded_contents = {
++                            let mut bytes = alloc::vec![0; padded_size as usize];
++                            bytes[..descriptor.contents.len()].copy_from_slice(descriptor.contents);
++                            bytes
++                        };
++                        &padded_contents
++                    };
++                    device
++                        .queue()
++                        .write_buffer_with_f64_and_u8_slice_and_f64_and_f64(
++                            buffer_handle,
++                            0.,
++                            contents,
++                            0.,
++                            padded_size as f64,
++                        )
++                        .unwrap();
++                    return buffer;
++                }
++            }
++
+             let wgt_descriptor = crate::BufferDescriptor {
+                 label: descriptor.label,
+                 size: padded_size,
