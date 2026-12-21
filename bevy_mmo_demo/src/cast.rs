@@ -62,7 +62,8 @@ pub fn spawn(
             let spec = part.spec.as_ref().map(|s| model_texture(&server, s.clone(), false));
             let clothing = matches!(part.slot.as_str(), "body" | "hand" | "leg" | "foot") && part.texture != "hero_00_fe_leg.png";
             let material = surfaces.add(Surface::actor(color, spec, None, 0.5, clothing));
-            part.prepare(&mut meshes, &mut poses).unwrap().attach(&mut commands, root, &joints, material).unwrap();
+            let mesh = part.prepare(&mut meshes, &mut poses).unwrap().attach(&mut commands, root, &joints, material).unwrap();
+            commands.entity(mesh).insert(bevy_mmo_kit::lod::ActorMesh);
         }
         commands.entity(root).insert(Pose { index, home, ride, horse, run: actor.run, nodes: actor.nodes, joints, idle: actor.idle });
     }
@@ -72,6 +73,7 @@ pub fn spawn(
 pub fn animate(
     time: Res<Time>,
     tour: Res<crate::tour::Tour>,
+    view: Option<Res<bevy_mmo_kit::lod::LodView>>,
     mut actors: Query<(&Pose, &mut Transform)>,
     mut joints: Query<&mut Transform, Without<Pose>>,
     mut stride: ResMut<Stride>,
@@ -119,6 +121,10 @@ pub fn animate(
                 seat = bevy_mmo_kit::trail::joint_position(saddle, &actor.nodes, |i| motion.pose(i, &actor.nodes[i]));
             }
             root.set_if_neq(pose);
+            // 跟拍对象、骑手和鞍点始终逐帧同步，村口远处待机人物按距离采样。
+            if !active && view.as_ref().is_some_and(|v| !v.sample(&time, pose.translation, actor.index as u64)) {
+                continue;
+            }
             for (i, (bone, &joint)) in actor.nodes.iter().zip(&actor.joints).enumerate() {
                 joints.get_mut(joint).unwrap().set_if_neq(motion.pose(i, bone));
             }

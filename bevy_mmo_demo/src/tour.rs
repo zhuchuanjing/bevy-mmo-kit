@@ -56,6 +56,7 @@ fn mount_at(path: &Path) -> f32 {
 
 pub fn move_camera(
     time: Res<Time>,
+    bench: Option<Res<bevy_mmo_kit::benchmark::Benchmark>>,
     frame: Res<EnvironmentFrame>,
     walk: Res<Walk>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -67,6 +68,16 @@ pub fn move_camera(
 ) {
     let path = &walk.paths[tour.runner];
     let ride_start = mount_at(path);
+    if tour.is_added() && let Some(bench) = bench {
+        match bench.scene() {
+            "shore" => {
+                tour.t = -2.;
+                tour.paused = true;
+            }
+            "route" => tour.t = OPEN,
+            _ => {}
+        }
+    }
     if tour.is_added()
         && let Ok(raw) = std::env::var("WOLONG_RIDE_AT")
     {
@@ -254,6 +265,7 @@ pub struct CaptureDir(pub std::path::PathBuf);
 pub fn capture(
     mut commands: Commands,
     dir: Res<CaptureDir>,
+    target: Option<Res<bevy_mmo_kit::capture::CaptureTarget>>,
     walk: Res<Walk>,
     mut shot: Local<Option<usize>>,
     mut skyline: Local<bool>,
@@ -267,20 +279,21 @@ pub fn capture(
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(frame) = frame.0 else { return };
+    let texture = || target.as_ref().map(|target| target.0.clone());
     if (MOON * 0.5..MOON).contains(&tour.t) && !*moon {
         *moon = true;
-        bevy_mmo_kit::capture::save(&mut commands, None, dir.0.join("moon.png").to_string_lossy());
+        bevy_mmo_kit::capture::save(&mut commands, texture(), dir.0.join("moon.png").to_string_lossy());
     }
     if tour.t < GALAXY {
         *skyline = false;
     } else if tour.t < SKY && !*skyline {
         *skyline = true;
-        bevy_mmo_kit::capture::save(&mut commands, None, dir.0.join(format!("sky-{}.png", tour.runner)).to_string_lossy());
+        bevy_mmo_kit::capture::save(&mut commands, texture(), dir.0.join(format!("sky-{}.png", tour.runner)).to_string_lossy());
     }
     let progress = tour.t - orbit_start(&walk.paths[tour.runner]);
     if (ORBIT * 0.5..ORBIT).contains(&progress) && *shot != Some(tour.runner) {
         let portrait = dir.0.join(format!("portrait-{}.png", tour.runner));
-        bevy_mmo_kit::capture::save(&mut commands, None, portrait.to_string_lossy());
+        bevy_mmo_kit::capture::save(&mut commands, texture(), portrait.to_string_lossy());
         *shot = Some(tour.runner);
     }
     let seconds = time.elapsed_secs_f64();
@@ -301,7 +314,7 @@ pub fn capture(
     *sample = (seconds, 0);
     println!("骑乘 {}，分镜 {:.2} 秒，角色 {}，巡村 {}，路程 {:.2} 米，跑步权重 {:.2}", tour.riding, tour.t, tour.runner, tour.on_road, tour.distance, tour.weight);
     let file = dir.0.join(format!("wolong-{next:03}.png"));
-    bevy_mmo_kit::capture::save(&mut commands, None, file.to_string_lossy());
+    bevy_mmo_kit::capture::save(&mut commands, texture(), file.to_string_lossy());
     *sequence += 1;
 }
 

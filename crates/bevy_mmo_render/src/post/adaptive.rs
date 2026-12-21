@@ -104,10 +104,15 @@ pub(super) fn measure(
     cameras: Query<(Entity, &Camera), With<MainCamera>>,
     mut occlusion: MessageReader<WindowOccluded>,
     quality: Res<Quality>,
+    benchmark: Option<Res<crate::benchmark::Benchmark>>,
     pacing: Option<Res<bevy::winit::WinitSettings>>,
     mut level: ResMut<EffectLevel>,
     mut meter: Local<Meter>,
 ) {
+    if benchmark.is_some_and(|bench| bench.fixed_quality()) {
+        level.set_if_neq(EffectLevel::default());
+        return;
+    }
     let Ok((id, window)) = windows.single() else { return };
     for event in occlusion.read().filter(|event| event.window == id) {
         meter.occluded = event.occluded;

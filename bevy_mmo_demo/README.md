@@ -49,6 +49,14 @@ Code is available under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE)
 
 `cargo test --release -p bevy_mmo_demo` 检查两条路线、镜头环绕范围、跟拍方向、天气连续性、随机轮次、昼夜方向和跳时。需要自动抓帧时，将 `WOLONG_CAPTURE_DIR` 设为新的输出目录。程序从第 4 秒起每 5 秒截图一次，记录世界时间、天气与地表参数，约 189 秒后退出。复测指定纹理时可设 `WOLONG_TEXTURE=astc` 或 `WOLONG_TEXTURE=bc7`，设备不支持所选格式会明确报错。
 
+地形、树木建筑、草丛、角色与独立投影使用与经典版相同的 LOD。固定画质复测可用以下命令。`--benchmark shore` 固定河岸镜头，`--benchmark route` 从巡村起点跟拍。将 `BEVY_MMO_LOD` 分别设为 `0` 和 `1` 交替运行同一个可执行文件。
+
+```sh
+WOLONG_HOUR=13 WOLONG_SEED=782 WOLONG_WEATHER=cloud \
+BEVY_MMO_BENCHMARK_FIXED_QUALITY=1 BEVY_MMO_LOD=1 \
+cargo run --release -p bevy_mmo_demo -- --benchmark route --benchmark-size 1280x720 --benchmark-offscreen
+```
+
 默认从 21:30 开始，`WOLONG_HOUR` 可指定 0 到 23 的起始小时。`WOLONG_WEATHER` 支持 clear、mist、rain、heavy、storm、snow、cloud，指定后第一段持续 60 秒，随后恢复随机。下列命令固定石板机位，按当前随机数实现依次展示晴天、小雨、大雨、暴雨和雨后放晴。
 
 ```sh

@@ -53,8 +53,8 @@ existing mesh for one frame. Uploaded meshes remain available for later
 transitions. Terrain preserves every tile edge. Grass uses stable groups of
 stems. Building, canopy and skinned meshes reuse the original vertex attributes.
 Picking and navigation keep the source data. The main view and reflections share
-one visual mesh. Directional shadows can select a different mesh on reserved layer 31.
-Each band has 8% hysteresis.
+one visual mesh. Directional shadows can select a different mesh on reserved layer 31
+while the scene sun has shadow maps enabled. Each band has 8% hysteresis.
 
 Animation systems can call `LodView::sample` with virtual time, the world position
 and a stable actor ID before writing bone poses. Update root motion, events and

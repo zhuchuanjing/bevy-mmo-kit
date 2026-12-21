@@ -14,6 +14,7 @@ use bevy::{
 };
 use bevy_mmo_kit::{
     EngineShaders,
+    benchmark::{self, Benchmark},
     environment::{self, EnvironmentFrame, EnvironmentMain, EnvironmentView, FogBaseline, SceneSun},
     grass::Grass,
     post, post_fog,
@@ -32,13 +33,24 @@ fn main() {
     let root =
         [beside, bundle, PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")].into_iter().find(|path| path.join("map.json").is_file()).expect("缺少卧龙村 assets/map.json");
     let seed = std::env::var("WOLONG_SEED").map_or_else(|_| fastrand::u64(..), |v| v.parse().expect("WOLONG_SEED 需要无符号整数"));
+    let bench = Benchmark::from_args();
+    let (width, height) = bench.as_ref().map_or((1280, 720), Benchmark::size);
+    let offscreen = bench.is_some() && std::env::args().any(|arg| arg == "--benchmark-offscreen");
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: root.to_string_lossy().into_owned(), ..default() }).set(WindowPlugin {
-        primary_window: Some(Window { title: "卧龙村 · Bevy MMO Kit".into(), resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.), ..default() }),
+    let mut plugins = DefaultPlugins.set(AssetPlugin { file_path: root.to_string_lossy().into_owned(), ..default() }).set(WindowPlugin {
+        primary_window: Some(Window { title: "卧龙村 · Bevy MMO Kit".into(), resolution: WindowResolution::new(width, height).with_scale_factor_override(1.), ..default() }),
         ..default()
-    }))
+    });
+    if offscreen {
+        plugins = plugins.disable::<bevy::winit::WinitPlugin>();
+        app.add_plugins(bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::ZERO))
+            .add_systems(PostStartup, bevy_mmo_kit::capture::setup_capture_target)
+            .add_systems(PostUpdate, bevy_mmo_kit::capture::bind_capture_target.before(bevy::camera::CameraUpdateSystems));
+    }
+    app.add_plugins(plugins)
     .add_plugins((
         EngineShaders,
+        bevy_mmo_kit::lod::LodPlugin,
         WaterPlugin,
         post::PostPlugin,
         MaterialPlugin::<TerrainMaterial>::default(),
@@ -89,6 +101,9 @@ fn main() {
     }
     if let Some(dir) = std::env::var_os("WOLONG_CAPTURE_DIR") {
         app.insert_resource(tour::CaptureDir(PathBuf::from(dir))).add_systems(Last, (tour::capture, inspect_effects, sound::trace));
+    }
+    if let Some(bench) = bench {
+        app.insert_resource(bench).add_systems(Last, benchmark::collect);
     }
     app.run();
 }

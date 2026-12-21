@@ -15,7 +15,7 @@ use bevy::{
         primitives::{Aabb, MeshAabb},
         visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, RenderLayers, ViewVisibility, VisibilityRange, VisibilitySystems},
     },
-    light::NotShadowCaster,
+    light::{DirectionalLight, NotShadowCaster},
     mesh::skinning::{entity_aabb_from_skinned_mesh_bounds, SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
     transform::TransformSystems,
@@ -29,6 +29,10 @@ use std::{
 const SHADOW_LAYER: usize = 31;
 pub struct LodPlugin;
 
+/// 角色的刚性分件也按角色档位切换，蒙皮分件可直接通过骨架识别。
+#[derive(Component)]
+pub struct ActorMesh;
+
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -38,7 +42,8 @@ impl Plugin for LodPlugin {
         app.init_resource::<LodView>()
             .add_systems(PreUpdate, read_view)
             .add_systems(PostUpdate, (update_actor_bounds, copy_shadow_bounds).chain().in_set(VisibilitySystems::CalculateBounds))
-            .add_systems(PostUpdate, (sun, prepare, switch).chain().before(TransformSystems::Propagate).before(AssetEventSystems));
+            .add_systems(PostUpdate, (sun, prepare, switch).chain().before(TransformSystems::Propagate).before(AssetEventSystems)
+                .run_if(any_with_component::<MainCamera>));
     }
 }
 
@@ -134,6 +139,13 @@ struct Detail {
     shadow: usize,
     proxy: Option<Entity>,
     casts: bool,
+    static_view: u64,
+}
+
+#[derive(Default)]
+struct StaticView {
+    camera: Option<(Vec3, f32, bool)>,
+    revision: u64,
 }
 
 #[derive(Component)]
@@ -155,7 +167,7 @@ fn prepare(
     mut shared: Local<HashMap<AssetId<Mesh>, Weak<Levels>>>,
     added: Query<
         (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Materials),
-        (Added<Mesh3d>, Or<(With<Landscape>, With<SkinnedMesh>)>, Without<Gate>, Without<MovingGate>, Without<RenderLayers>),
+        (Added<Mesh3d>, Or<(With<Landscape>, With<SkinnedMesh>, With<ActorMesh>)>, Without<Gate>, Without<MovingGate>, Without<RenderLayers>),
     >,
 ) {
     if added.is_empty() {
@@ -173,7 +185,7 @@ fn prepare(
             } else {
                 continue;
             }
-        } else if skin && surface.is_some() {
+        } else if surface.is_some() {
             Kind::Actor
         } else {
             continue;
@@ -196,7 +208,7 @@ fn prepare(
                 center: bounds.center.into(),
                 half: bounds.half_extents.into(),
             });
-            if skin {
+            if kind == Kind::Actor {
                 shared.insert(mesh.id(), Arc::downgrade(&levels));
             }
             levels
@@ -206,17 +218,17 @@ fn prepare(
         if skin && dynamic_bounds {
             commands.entity(id).remove::<DynamicSkinnedMeshBounds>().insert(LodActorBounds);
         }
-        commands.entity(id).insert(Detail { levels, tier: 0, shadow: 0, proxy: None, casts: !unlit });
+        commands.entity(id).insert(Detail { levels, tier: 0, shadow: 0, proxy: None, casts: !unlit, static_view: 0 });
     }
 }
 
 // 两个方向分别留出 8% 回差，走近和瞬移都可直接跨越两档。
-fn tier(old: usize, d: f32, ranges: [f32; 2]) -> usize {
+fn tier(old: usize, distance_squared: f32, ranges: [f32; 2]) -> usize {
     let mut i = old;
-    while i < 2 && d > ranges[i] * 1.08 {
+    while i < 2 && distance_squared > (ranges[i] * 1.08).powi(2) {
         i += 1;
     }
-    while i > 0 && d < ranges[i - 1] * 0.92 {
+    while i > 0 && distance_squared < (ranges[i - 1] * 0.92).powi(2) {
         i -= 1;
     }
     i
@@ -227,22 +239,34 @@ fn switch(
     mut meshes: ResMut<Assets<Mesh>>,
     transforms: bevy::transform::helper::TransformHelper,
     camera: Single<(&Transform, &Projection), With<MainCamera>>,
+    sun: Query<&DirectionalLight, With<SceneSun>>,
+    mut view: Local<StaticView>,
     mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
     mut proxies: Query<(&mut Mesh3d, Option<&ViewVisibility>), Without<Detail>>,
 ) {
     let eye = camera.0.translation;
-    let scale = scale(camera.1);
+    let scale_squared = scale(camera.1).powi(2);
+    let shadows = sun.iter().any(|light| light.shadow_maps_enabled);
+    let current = Some((eye, scale_squared, shadows));
+    if view.camera != current {
+        view.camera = current;
+        view.revision += 1;
+    }
     for (id, transform, mut mesh, mut detail, mats, range, skin, visibility) in &mut objects {
+        let kind = detail.levels.kind;
+        if kind != Kind::Actor && detail.static_view == view.revision {
+            continue;
+        }
         // 这里处于本帧剔除之前。沿用上帧主视图、倒影和投影的可见性，避免为整个地图
         // 上传无人看到的网格。刚进入视野时保留已有网格，下一帧切换到计算出的档位。
         let was_visible = visibility.is_none_or(|v| v.get()) || detail.proxy.is_some_and(|id| {
             proxies.get(id).is_ok_and(|(_, v)| v.is_none_or(|v| v.get()))
         });
-        if !was_visible && detail.tier == 0 && detail.shadow == 0 {
+        if !was_visible && detail.tier == 0 && detail.shadow == 0 && detail.proxy.is_none() {
             continue;
         }
         let levels = &detail.levels;
-        let d = if levels.kind == Kind::Actor {
+        let distance_squared = if kind == Kind::Actor {
             // 新角色在本帧的层级传播之前还没有有效的世界坐标。只在创建时沿父链求一次。
             let position = if detail.is_added() {
                 let Ok(current) = transforms.compute_global_transform(id) else { continue };
@@ -250,63 +274,78 @@ fn switch(
             } else {
                 transform.translation()
             };
-            eye.distance(position)
+            eye.distance_squared(position)
         } else {
-            ((eye - levels.center).abs() - levels.half).max(Vec3::ZERO).length()
+            ((eye - levels.center).abs() - levels.half).max(Vec3::ZERO).length_squared()
         };
-        let ranges = levels.kind.ranges();
-        let visual = tier(detail.tier, d * scale, ranges);
-        let shadow = if detail.casts { tier(detail.shadow, d, [ranges[0] * 0.60, ranges[1] * 0.60]) } else { 0 };
+        let ranges = kind.ranges();
+        let visual = tier(detail.tier, distance_squared * scale_squared, ranges);
+        let independent_shadow = shadows && detail.casts;
+        let shadow = if independent_shadow {
+            tier(detail.shadow, distance_squared, [ranges[0] * 0.60, ranges[1] * 0.60])
+        } else {
+            0
+        };
         let (visual, shadow) = if was_visible {
             (visual, shadow)
+        } else if !independent_shadow && detail.proxy.is_some() {
+            (detail.tier.min(visual), 0)
         } else if visual < detail.tier || shadow < detail.shadow {
             // 相机传送到物件旁时，立即恢复原网格和原投影，避免近景露出旧远景档。
             (0, 0)
         } else {
             continue;
         };
-        if visual == detail.tier && shadow == detail.shadow {
+        let separate = independent_shadow && levels.mesh[visual] != levels.mesh[shadow];
+        if was_visible && kind != Kind::Actor {
+            detail.static_view = view.revision;
+        }
+        if visual == detail.tier && shadow == detail.shadow && separate == detail.proxy.is_some() {
             continue;
         }
+        let levels = &detail.levels;
         let selected = levels.select(visual, &mut meshes);
         if mesh.0 != *selected {
             mesh.0 = selected.clone();
         }
-        let caster = if detail.casts { levels.select(shadow, &mut meshes) } else { selected };
         // 两个通道同档时直接复用实体。不同档时只保留一个投影，避免双重阴影。
-        if !detail.casts || selected == caster {
+        if !separate {
             if let Some(proxy) = detail.proxy.take() {
                 commands.entity(proxy).despawn();
                 commands.entity(id).remove::<NotShadowCaster>();
             }
-        } else if let Some(proxy) = detail.proxy {
-            if let Ok((mut mesh, _)) = proxies.get_mut(proxy) {
-                mesh.0 = caster.clone();
-            }
         } else {
-            let mut proxy = commands.spawn((ChildOf(id), Mesh3d(caster.clone()), RenderLayers::layer(SHADOW_LAYER)));
-            if let Some(m) = mats.0 {
-                proxy.insert(m.clone());
+            let caster = levels.select(shadow, &mut meshes);
+            if let Some(proxy) = detail.proxy {
+                if let Ok((mut mesh, _)) = proxies.get_mut(proxy) {
+                    mesh.set_if_neq(Mesh3d(caster.clone()));
+                }
+            } else {
+                let mut proxy = commands.spawn((ChildOf(id), Mesh3d(caster.clone()), RenderLayers::layer(SHADOW_LAYER)));
+                if let Some(m) = mats.0 {
+                    proxy.insert(m.clone());
+                }
+                if let Some(m) = mats.1 {
+                    proxy.insert(m.clone());
+                }
+                if let Some(m) = mats.2 {
+                    proxy.insert(m.clone());
+                }
+                if let Some(m) = mats.3 {
+                    proxy.insert(m.clone());
+                }
+                proxy.insert((levels.bounds(), NoAutoAabb));
+                if let Some(range) = range {
+                    proxy.insert(range.clone());
+                }
+                if let Some(skin) = skin {
+                    proxy.insert((skin.clone(), LodActorShadow));
+                }
+                detail.proxy = Some(proxy.id());
+                commands.entity(id).insert(NotShadowCaster);
             }
-            if let Some(m) = mats.1 {
-                proxy.insert(m.clone());
-            }
-            if let Some(m) = mats.2 {
-                proxy.insert(m.clone());
-            }
-            if let Some(m) = mats.3 {
-                proxy.insert(m.clone());
-            }
-            proxy.insert((levels.bounds(), NoAutoAabb));
-            if let Some(range) = range {
-                proxy.insert(range.clone());
-            }
-            if let Some(skin) = skin {
-                proxy.insert((skin.clone(), LodActorShadow));
-            }
-            detail.proxy = Some(proxy.id());
-            commands.entity(id).insert(NotShadowCaster);
         }
+        debug!("LOD {kind:?} {id:?} 画面 {}→{visual}，投影 {}→{shadow}，独立投影 {separate}", detail.tier, detail.shadow);
         detail.tier = visual;
         detail.shadow = shadow;
     }
@@ -390,7 +429,7 @@ mod tests {
         let object = world.spawn((
             Mesh3d(full.clone()),
             ViewVisibility::HIDDEN,
-            Detail { levels, tier: 0, shadow: 0, proxy: None, casts: false },
+            Detail { levels, tier: 0, shadow: 0, proxy: None, casts: false, static_view: 0 },
         )).id();
 
         app.update();
@@ -407,11 +446,52 @@ mod tests {
     }
 
     #[test]
+    fn independent_shadow_tracks_the_light_switch() {
+        use bevy::camera::visibility::SetViewVisibility;
+        use bevy::mesh::PrimitiveTopology;
+
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, switch);
+        let world = app.world_mut();
+        world.spawn((MainCamera, Transform::from_xyz(31., 0., 0.), Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() })));
+        let light = world.spawn((SceneSun, DirectionalLight { shadow_maps_enabled: true, ..default() })).id();
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let full = meshes.add(Mesh::new(PrimitiveTopology::TriangleList, default()));
+        let medium = meshes.reserve_handle();
+        let levels = Arc::new(Levels {
+            kind: Kind::Prop,
+            mesh: [full.clone(), medium.clone(), medium.clone()],
+            pending: Mutex::new([Some(Mesh::new(PrimitiveTopology::TriangleList, default())), None]),
+            center: Vec3::ZERO,
+            half: Vec3::ONE,
+        });
+        let mut visible = ViewVisibility::HIDDEN;
+        visible.set_visible();
+        let object = world.spawn((
+            Mesh3d(full.clone()), visible,
+            Detail { levels, tier: 0, shadow: 0, proxy: None, casts: true, static_view: 0 },
+        )).id();
+
+        for enabled in [true, false, true] {
+            app.world_mut().get_mut::<DirectionalLight>(light).unwrap().shadow_maps_enabled = enabled;
+            app.update();
+            let world = app.world();
+            let detail = world.get::<Detail>(object).unwrap();
+            assert_eq!(world.get::<Mesh3d>(object).unwrap().0, full);
+            assert_eq!(detail.proxy.is_some(), enabled);
+            assert_eq!(world.get::<NotShadowCaster>(object).is_some(), enabled);
+            if let Some(proxy) = detail.proxy {
+                assert_eq!(world.get::<Mesh3d>(proxy).unwrap().0, medium);
+            }
+        }
+    }
+
+    #[test]
     fn transitions_do_not_oscillate() {
-        assert_eq!(tier(0, 41., [40., 80.]), 0);
-        assert_eq!(tier(1, 39., [40., 80.]), 1);
-        assert_eq!(tier(2, 3., [40., 80.]), 0);
-        assert_eq!(tier(0, 95., [40., 80.]), 2);
+        assert_eq!(tier(0, 41. * 41., [40., 80.]), 0);
+        assert_eq!(tier(1, 39. * 39., [40., 80.]), 1);
+        assert_eq!(tier(2, 3. * 3., [40., 80.]), 0);
+        assert_eq!(tier(0, 95. * 95., [40., 80.]), 2);
     }
 
     #[test]
@@ -429,6 +509,19 @@ mod tests {
     }
 
     #[test]
+    fn rigid_avatar_parts_receive_actor_levels() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, prepare);
+        let world = app.world_mut();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(Sphere::new(1.).mesh().ico(3).unwrap());
+        let part = world.spawn((ActorMesh, Mesh3d(mesh), MeshMaterial3d::<Surface>::default())).id();
+        app.update();
+        let detail = app.world().get::<Detail>(part).expect("刚性角色分件没有接入 LOD");
+        assert_eq!(detail.levels.kind, Kind::Actor);
+        assert_ne!(detail.levels.mesh[0], detail.levels.mesh[2]);
+    }
+
+    #[test]
     fn first_frame_uses_actor_hierarchy() {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, switch);
@@ -439,7 +532,7 @@ mod tests {
         let actors = [3., 40., 90.].map(|z| {
             world.spawn((
                 ChildOf(root), Transform::from_xyz(0., 0., z), Mesh3d::default(),
-                Detail { levels: levels.clone(), tier: 0, shadow: 0, proxy: None, casts: false },
+                Detail { levels: levels.clone(), tier: 0, shadow: 0, proxy: None, casts: false, static_view: 0 },
             )).id()
         });
         app.update();
@@ -471,7 +564,7 @@ mod tests {
             GlobalTransform::IDENTITY,
             skin,
             levels.bounds(),
-            Detail { levels, tier: 1, shadow: 2, proxy: None, casts: true },
+            Detail { levels, tier: 1, shadow: 2, proxy: None, casts: true, static_view: 0 },
             LodActorBounds,
         )).id();
         let shadow = world.spawn((ChildOf(actor), LodActorShadow, Aabb::from_min_max(Vec3::ZERO, Vec3::ONE))).id();
@@ -487,6 +580,7 @@ mod tests {
     fn shadow_proxy_follows_source_and_despawns() {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, (prepare, switch).chain());
+        app.world_mut().spawn((SceneSun, DirectionalLight { shadow_maps_enabled: true, ..default() }));
         let camera = app
             .world_mut()
             .spawn((MainCamera, Transform::from_xyz(0., 0., 19.), Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() })))

@@ -20,6 +20,7 @@ pub struct Benchmark {
     scene: String,
     mode: Mode,
     size: (u32, u32),
+    fixed_quality: bool,
     times: Vec<f64>,
     ready: u32,
     elapsed_ms: f64,
@@ -126,7 +127,8 @@ impl Benchmark {
         });
         assert!((4..=60).contains(&warmup), "JHSG_BENCHMARK_WARMUP_SECONDS 超出 4 至 60 秒");
         Some(Self {
-            scene, mode, size, times: Vec::with_capacity(2400), ready: 0, elapsed_ms: 0.,
+            scene, mode, size, fixed_quality: std::env::var("BEVY_MMO_BENCHMARK_FIXED_QUALITY").as_deref() == Ok("1"),
+            times: Vec::with_capacity(2400), ready: 0, elapsed_ms: 0.,
             duration_ms: f64::from(seconds) * 1_000.,
             warmup_seconds: f64::from(warmup),
             phase_start: 0., shader_pair: ShaderPair::from_env(),
@@ -146,6 +148,10 @@ impl Benchmark {
 
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    pub(crate) fn fixed_quality(&self) -> bool {
+        self.fixed_quality
     }
 }
 
