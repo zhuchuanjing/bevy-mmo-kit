@@ -54,9 +54,10 @@ a lower frame limit and delays repeated restoration attempts after a slowdown.
 It keeps the output resolution, texture bias, far plane and grass unchanged.
 The first step suspends light shafts, depth of field and motion blur, and uses
 the low SSAO sample count. Later steps suspend bloom and cap shadow maps at
-1024 and 512 pixels. WebGL2 skips the first step because those effects are
-unavailable there. The camera retains its volumetric fog settings so that
-Bevy can retire the render pass when the light is switched off.
+1024 and 512 pixels. Browser builds start with volumetric fog, depth of field,
+motion blur and SSAO disabled and skip the first adaptive step. The native
+camera retains its volumetric fog settings so that Bevy can retire the render
+pass when the light is switched off.
 
 ## License
 

@@ -25,6 +25,9 @@ use serde::Deserialize;
 mod adaptive;
 pub use adaptive::EffectLevel;
 
+// 网页端从进入场景的第一帧就跳过这些高开销后处理。
+const NATIVE_POST_EFFECTS: bool = !cfg!(target_arch = "wasm32") && !WEBGL2;
+
 #[derive(Component)]
 pub struct FogSun(Entity);
 
@@ -222,8 +225,7 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
     ));
     #[cfg(not(feature = "webgl-web"))]
     commands.entity(camera).insert(bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening::default());
-    // 环境光遮蔽与体积雾在 WebGL2 下建不出管线，一并跳过。
-    if !WEBGL2 {
+    if NATIVE_POST_EFFECTS {
         commands.entity(camera).insert((
             FogSun(sun),
             VolumetricFog { ambient_intensity: 0.035, step_count: 32, jitter: 0.5, ..default() },
@@ -281,22 +283,24 @@ pub fn sync(
     } else {
         camera.remove::<Bloom>();
     }
-    // 时域抗锯齿、运动模糊、自动曝光和体积雾在 WebGL2 下建不出管线，选项照常记录但不挂组件。
+    // 时域抗锯齿与自动曝光依赖 WebGPU 或原生后端。
     if !WEBGL2 {
         if quality.antialiasing {
             camera.insert(TemporalAntiAliasing::default());
         } else {
             camera.remove::<(TemporalAntiAliasing, bevy::render::camera::TemporalJitter)>();
         }
-        if quality.motion_blur {
-            camera.insert(MotionBlur { shutter_angle: 0.12, samples: 4 });
-        } else {
-            camera.remove::<MotionBlur>();
-        }
         if quality.auto_exposure {
             camera.insert(lighting.exposure());
         } else {
             camera.remove::<AutoExposure>();
+        }
+    }
+    if NATIVE_POST_EFFECTS {
+        if quality.motion_blur {
+            camera.insert(MotionBlur { shutter_angle: 0.12, samples: 4 });
+        } else {
+            camera.remove::<MotionBlur>();
         }
         // 只换环境遮蔽的采样档，避免运行中更换每个场景材质的着色器变体。
         let quality_level = if level.reduced() {
@@ -349,6 +353,9 @@ pub fn focus(
     camera: Single<(Entity, &Transform, &Camera, &Projection, Option<&mut DepthOfField>), With<MainCamera>>,
     mut mist: Single<&mut Transform, (With<FogVolume>, Without<FocusTarget>, Without<MainCamera>)>,
 ) {
+    if !NATIVE_POST_EFFECTS {
+        return;
+    }
     let (id, tf, camera, projection, dof) = camera.into_inner();
     let (player, focus) = target.into_inner();
     mist.translation = player.translation;

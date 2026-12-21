@@ -1,5 +1,5 @@
 //! 只按主视图实际帧时调整临时效果，不改写游戏保存的画质。
-use super::{MainCamera, Quality, WEBGL2};
+use super::{MainCamera, NATIVE_POST_EFFECTS, Quality};
 use bevy::{
     prelude::*,
     window::{PrimaryWindow, WindowOccluded},
@@ -85,10 +85,10 @@ impl Meter {
             if self.hold > 0. {
                 self.hold = 30.;
             }
-            if WEBGL2 { (level.0 + 1).max(2) } else { level.0 + 1 }
+            if NATIVE_POST_EFFECTS { level.0 + 1 } else { (level.0 + 1).max(2) }
         } else if self.fast >= 8 && level.0 > 0 {
             self.hold = 5.;
-            if WEBGL2 && level.0 == 2 { 0 } else { level.0 - 1 }
+            if !NATIVE_POST_EFFECTS && level.0 == 2 { 0 } else { level.0 - 1 }
         } else {
             return None;
         };
@@ -174,7 +174,7 @@ mod tests {
     fn needs_headroom_and_retries_failed_restoration_later() {
         let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
         run(&mut meter, &mut level, 32, 20., None);
-        assert_eq!(level.0, if WEBGL2 { 2 } else { 1 });
+        assert_eq!(level.0, if NATIVE_POST_EFFECTS { 1 } else { 2 });
         run(&mut meter, &mut level, 360, 34., None);
         assert_ne!(level.0, 0);
         run(&mut meter, &mut level, 480, 60., None);
@@ -202,7 +202,7 @@ mod tests {
             assert_eq!(active.ground_detail, request.ground_detail);
             let old = level.0;
             run(&mut meter, &mut level, 1, 60., None);
-            assert!(old == level.0 || old == level.0 + 1 || (WEBGL2 && old == 2 && level.0 == 0));
+            assert!(old == level.0 || old == level.0 + 1 || (!NATIVE_POST_EFFECTS && old == 2 && level.0 == 0));
         }
         assert_eq!(level.apply(request), request);
     }
@@ -224,7 +224,7 @@ mod tests {
         app.world_mut().spawn(Window::default());
         let sun = app.world_mut().spawn_empty().id();
         let camera = app.world_mut().spawn((MainCamera, Projection::default())).id();
-        if !WEBGL2 {
+        if NATIVE_POST_EFFECTS {
             app.world_mut().entity_mut(camera).insert(FogSun(sun));
         }
         for load in [0, 1, 2, 3, 2, 1, 0] {
@@ -235,12 +235,12 @@ mod tests {
             app.update();
             let view = app.world().entity(camera);
             assert_eq!(view.contains::<Bloom>(), load < 2);
-            assert_eq!(app.world().entity(sun).contains::<VolumetricLight>(), !WEBGL2 && load == 0);
-            assert_eq!(view.contains::<ScreenSpaceAmbientOcclusion>(), !WEBGL2);
+            assert_eq!(app.world().entity(sun).contains::<VolumetricLight>(), NATIVE_POST_EFFECTS && load == 0);
+            assert_eq!(view.contains::<ScreenSpaceAmbientOcclusion>(), NATIVE_POST_EFFECTS);
             if let Some(ao) = view.get::<ScreenSpaceAmbientOcclusion>() {
                 assert_eq!(ao.quality_level == ScreenSpaceAmbientOcclusionQualityLevel::Low, load > 0);
             }
-            assert_eq!(view.contains::<MotionBlur>(), !WEBGL2 && load == 0 && app.world().resource::<Quality>().motion_blur);
+            assert_eq!(view.contains::<MotionBlur>(), NATIVE_POST_EFFECTS && load == 0 && app.world().resource::<Quality>().motion_blur);
             assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, [2048, 2048, 1024, 512][load as usize]);
         }
     }
