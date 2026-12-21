@@ -14,4 +14,4 @@ The `cpal` 0.18.2 patch and the `rodio` 0.22.2 compatibility package are also Gi
 
 The [wgpu 30.0.2 patch](patches/wgpu-30.0.2-webgpu-queue-buffer-init.patch) uses a queue upload to initialize GPU-only buffers on browser WebGPU. This avoids the synchronous GPU-process call made by WebKit's `getMappedRange`. The patch keeps the reported buffer size and zero-filled alignment padding.
 
-The patch is available for testing from this repository. The published kit uses the registry build of wgpu. Safari testing also found waits during pipeline compilation and canvas presentation. See [WebKit bug 324043](https://bugs.webkit.org/show_bug.cgi?id=324043).
+The kit's applications can pin the patched `compat/crates/wgpu` package from this repository when using Bevy 0.20.1. Only the browser WebGPU backend uses the queue upload. The registry kit and the patch both use the same wgpu API version. Safari testing also found waits during pipeline compilation and canvas presentation. See [WebKit bug 324043](https://bugs.webkit.org/show_bug.cgi?id=324043).
