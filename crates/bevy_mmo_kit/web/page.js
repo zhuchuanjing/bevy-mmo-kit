@@ -631,7 +631,10 @@ export function createPage(config) {
         }
         canvasHadFocus = false;
     }
-    canvas.addEventListener("blur", cancelMouse);
+    canvas.addEventListener("blur", event => {
+        // 软键盘输入框仍属于游戏。鼠标松开时它接回焦点，不能取消画布刚收到的点击。
+        if (!text_edits.isProxyFocus(event.relatedTarget)) cancelMouse();
+    });
     window.addEventListener("blur", suspendMouse);
     window.addEventListener("focus", resumeMouse);
     document.addEventListener("visibilitychange", () => {

@@ -66,11 +66,33 @@ async function testTouchPassword(browser) {
             "\nwindow.read = createTextInput(document.querySelector('canvas'));"});
         await page.waitForFunction(() => window.read);
         const proxy = page.locator('input[aria-label="游戏文字输入"]');
+        await page.evaluate(() => {
+            const canvas = document.querySelector("canvas");
+            const outside = document.createElement("button");
+            document.body.append(outside);
+            window.proxyBlur = [];
+            canvas.addEventListener("blur", event => proxyBlur.push(read.isProxyFocus(event.relatedTarget)));
+            canvas.focus();
+            read(7, 0, 0, 1, true);
+            canvas.focus();
+            outside.focus();
+        });
+        assert.deepEqual(await page.evaluate(() => proxyBlur), [true, false]);
         await page.evaluate(() => window.read(7, 0, 0, 1, true));
         assert.equal(await proxy.getAttribute("type"), "text");
         await page.evaluate(() => window.read(8, 0, 0, 1, false));
         assert.equal(await proxy.getAttribute("type"), "password");
         assert.equal(await proxy.evaluate(input => input === document.activeElement), true);
+        await page.evaluate(() => {
+            const canvas = document.querySelector("canvas");
+            canvas.addEventListener("pointerdown", () => canvas.focus());
+            canvas.addEventListener("pointerup", () => {
+                window.canvasKeptMouseRelease = document.activeElement === canvas;
+            });
+        });
+        await page.locator("canvas").click();
+        assert.equal(await page.evaluate(() => canvasKeptMouseRelease), true);
+        await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "游戏文字输入");
         await page.keyboard.insertText("sample");
         await page.keyboard.press("Backspace");
         assert.deepEqual(await page.evaluate(() => window.read(8, 0, 0, 1, false)),

@@ -37,12 +37,11 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
-// 取整周期只需要整数精度，采样的小数从原位置减去整周期后再计算。
-// 继续使用原坐标的梯度，跨周期时保持 mip 连续。
-fn repeat_uv(position: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
+// 每个投影面在相机所在的整数周期起算，保留原铺贴相位和采样梯度。
+fn repeat_uv(position: vec2<f32>, eye: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
     @if(WEBGL2) {
-        let cycles = round(position * frequency);
-        return fract((position - cycles * scale) * frequency);
+        let origin = round(eye * frequency) * scale;
+        return fract((position - origin) * frequency);
     }
     @else return position * frequency;
 }
@@ -62,18 +61,19 @@ fn ground_projection(position: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: 
 }
 
 fn ground_sample(tex: texture_2d_array<f32>, samp: sampler, layer: i32, scale: vec2<f32>, frequency: vec2<f32>, offset: vec2<f32>, p: GroundProjection) -> vec4<f32> {
+    let eye = view.world_position;
     if p.weights.y == 1. {
-        return textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        return textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, eye.xz, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     var color = vec4<f32>(0.);
     if p.weights.y > 0. {
-        color += p.weights.y * textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
+        color += p.weights.y * textureSampleGrad(tex, samp, repeat_uv(p.position.xz + offset, eye.xz, scale, frequency), layer, p.dx.xz * frequency, p.dy.xz * frequency);
     }
     if p.weights.x > 0. {
-        color += p.weights.x * textureSampleGrad(tex, samp, repeat_uv(p.position.yz + offset, scale, frequency), layer, p.dx.yz * frequency, p.dy.yz * frequency);
+        color += p.weights.x * textureSampleGrad(tex, samp, repeat_uv(p.position.yz + offset, eye.yz, scale, frequency), layer, p.dx.yz * frequency, p.dy.yz * frequency);
     }
     if p.weights.z > 0. {
-        color += p.weights.z * textureSampleGrad(tex, samp, repeat_uv(p.position.xy + offset, scale, frequency), layer, p.dx.xy * frequency, p.dy.xy * frequency);
+        color += p.weights.z * textureSampleGrad(tex, samp, repeat_uv(p.position.xy + offset, eye.xy, scale, frequency), layer, p.dx.xy * frequency, p.dy.xy * frequency);
     }
     return color;
 }

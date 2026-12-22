@@ -37,12 +37,12 @@ struct TerrainUniforms {
     @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> fourth_blend: FourthBlendUniforms;
 }
 
-// 取整周期只需要整数精度，采样的小数从原位置减去整周期后再计算。
-// 继续使用原坐标的梯度，跨周期时保持 mip 连续。
+// 贴坡坐标沿用世界 XZ 加局部偏移，因此可从相机所在的整数周期起算。
+// 保留贴坡坐标自身的梯度。
 fn repeat_uv(position: vec2<f32>, scale: vec2<f32>, frequency: vec2<f32>) -> vec2<f32> {
     @if(WEBGL2) {
-        let cycles = round(position * frequency);
-        return fract((position - cycles * scale) * frequency);
+        let origin = round(view.world_position.xz * frequency) * scale;
+        return fract((position - origin) * frequency);
     }
     @else return position * frequency;
 }

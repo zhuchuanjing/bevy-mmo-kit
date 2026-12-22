@@ -118,6 +118,7 @@ export function createTextInput(canvas, displayScale = () => 1) {
     let field = 0, generation, allowIme, ctx, caretX, caretY, caretScale;
     let composing = false, edits = [];
     let proxy = null;
+    let focusingProxy = false;
     const touch = globalThis.matchMedia?.("(hover: none), (pointer: coarse)").matches ?? false;
     let useProxy = touch || !globalThis.EditContext;
 
@@ -226,13 +227,20 @@ export function createTextInput(canvas, displayScale = () => 1) {
 
     function focusProxy() {
         if (!proxy || !field || document.activeElement === proxy) return;
-        proxy.focus({preventScroll: true});
+        focusingProxy = true;
+        try {
+            proxy.focus({preventScroll: true});
+        } finally {
+            focusingProxy = false;
+        }
     }
 
     // 软键盘只在用户手势里聚焦的输入框上弹出，而字段要等游戏处理完这次点按才激活，
     // 所以手势结束时先试一次，再在随后的几帧里补。
     function focusSoon(event) {
-        if (!useProxy && (event.pointerType === "touch" || event.type === "touchend")) {
+        const touchGesture = event.pointerType === "touch" || event.type === "touchend" ||
+            event.sourceCapabilities?.firesTouchEvents;
+        if (!useProxy && touchGesture) {
             useProxy = true;
             if (field) {
                 attachProxy();
@@ -240,6 +248,13 @@ export function createTextInput(canvas, displayScale = () => 1) {
             }
         }
         if (!useProxy) return;
+        if (!touchGesture) {
+            // 鼠标松开先交给游戏处理，再恢复仍在编辑的输入框焦点。
+            if (event.type === "pointerup") requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (document.activeElement === canvas) focusProxy();
+            }));
+            return;
+        }
         focusProxy();
         requestAnimationFrame(focusProxy);
         setTimeout(focusProxy, 60);
@@ -280,7 +295,7 @@ export function createTextInput(canvas, displayScale = () => 1) {
         if (value && !composing) edits.push(generation === undefined ? false : "paste", value);
     }, true);
     window.addEventListener("pagehide", () => detach());
-    return function text_edits(next, x, y, version, ime = true) {
+    function text_edits(next, x, y, version, ime = true) {
         if (next !== field || generation !== version || ime !== allowIme || (ctx && useProxy)) {
             // 密码控件关闭 IME，但触屏仍需原生密码输入框才能打开软键盘。
             // 切换账号与密码时复用焦点，避免在触摸手势结束后重新打开软键盘。
@@ -310,5 +325,7 @@ export function createTextInput(canvas, displayScale = () => 1) {
             edits = [];
             return batch;
         }
-    };
+    }
+    text_edits.isProxyFocus = target => (proxy !== null && target === proxy) || (target === null && focusingProxy);
+    return text_edits;
 }
