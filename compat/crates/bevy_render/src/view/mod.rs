@@ -790,6 +790,8 @@ pub struct ViewTarget {
     main_texture: Arc<AtomicUsize>,
     /// The final output attachment this view will present to, if available.
     out_texture: Option<OutputColorAttachment>,
+    #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+    window_format: Option<TextureFormat>,
 }
 
 /// Contains [`OutputColorAttachment`] used for each target present on any view in the current
@@ -1021,6 +1023,10 @@ impl ViewTarget {
     /// The format of the final texture this view will render to, if any.
     #[inline]
     pub fn out_texture_view_format(&self) -> Option<TextureFormat> {
+        #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+        if self.out_texture.is_none() {
+            return self.window_format;
+        }
         self.out_texture.as_ref().map(|t| t.view_format)
     }
 
@@ -1347,6 +1353,38 @@ pub fn prepare_view_attachments(
     }
 }
 
+// 同一窗口的相机共用清屏状态，截图等已指定的输出保持原样。
+#[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+pub(crate) fn attach_browser_windows(
+    windows: Query<(MainEntity, &ExtractedWindow)>,
+    mut views: Query<(&ExtractedCamera, &mut ViewTarget)>,
+    mut attachments: ResMut<ViewTargetAttachments>,
+) {
+    for (camera, mut view) in &mut views {
+        let Some(target @ NormalizedRenderTarget::Window(id)) = &camera.target else {
+            continue;
+        };
+        if view.out_texture.is_some() {
+            continue;
+        }
+        let Some((texture, format)) = windows
+            .iter()
+            .find(|(entity, _)| id.entity() == *entity)
+            .and_then(|(_, w)| {
+                w.swap_chain_texture_view
+                    .as_ref()
+                    .zip(w.swap_chain_texture_view_format)
+            })
+        else {
+            continue;
+        };
+        let attachment = attachments
+            .entry(target.clone())
+            .or_insert_with(|| OutputColorAttachment::new(texture.clone(), format));
+        view.out_texture = Some(attachment.clone());
+    }
+}
+
 /// Clears the view target [`OutputColorAttachment`]s.
 pub fn clear_view_attachments(mut view_target_attachments: ResMut<ViewTargetAttachments>) {
     view_target_attachments.clear();
@@ -1392,6 +1430,10 @@ fn main_texture_key(
 }
 
 pub fn prepare_view_targets(
+    #[cfg(all(target_arch = "wasm32", feature = "webgpu"))] windows: Query<(
+        MainEntity,
+        &ExtractedWindow,
+    )>,
     mut commands: Commands,
     clear_color_global: Res<ClearColor>,
     render_device: Res<RenderDevice>,
@@ -1424,7 +1466,20 @@ pub fn prepare_view_targets(
 
         // If we have no output and the camera is set to clear, we can skip rendering
         // entirely.
-        if out_attachment.is_none() && !matches!(camera.clear_color, ClearColorConfig::None) {
+        #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+        let window_format = match &camera.target {
+            Some(NormalizedRenderTarget::Window(id)) => windows
+                .iter()
+                .find(|(entity, _)| id.entity() == *entity)
+                .and_then(|(_, window)| window.swap_chain_texture_view_format),
+            _ => None,
+        };
+        #[cfg(not(all(target_arch = "wasm32", feature = "webgpu")))]
+        let window_format: Option<TextureFormat> = None;
+        if out_attachment.is_none()
+            && window_format.is_none()
+            && !matches!(camera.clear_color, ClearColorConfig::None)
+        {
             commands.entity(entity).try_remove::<ViewTarget>();
             continue;
         }
@@ -1522,6 +1577,8 @@ pub fn prepare_view_targets(
             main_textures,
             main_texture_format,
             out_texture: out_attachment.cloned(),
+            #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+            window_format,
         });
     }
 }

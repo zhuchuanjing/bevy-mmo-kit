@@ -234,6 +234,21 @@ pub struct SurfaceData {
     texture_view_format: Option<TextureFormat>,
 }
 
+#[cfg(not(all(target_arch = "wasm32", feature = "webgpu")))]
+pub use acquire_windows as prepare_windows;
+
+// 浏览器在事件循环结束时自动呈现当前纹理。准备阶段只读取格式，
+// 避免本帧新排入异步管线、跳过绘制时把空白画布交给浏览器。
+#[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+pub fn prepare_windows(mut windows: Query<(&mut ExtractedWindow, Option<&SurfaceData>)>) {
+    for (mut window, surface) in &mut windows {
+        window.swap_chain_texture = None;
+        window.swap_chain_texture_view = None;
+        window.swap_chain_texture_view_format =
+            surface.map(|data| data.configuration.format.add_srgb_suffix());
+    }
+}
+
 /// (re)configures window surfaces, and obtains a swapchain texture for rendering.
 ///
 /// NOTE: `get_current_texture` in `prepare_windows` can take a long time if the GPU workload is
@@ -255,25 +270,12 @@ pub struct SurfaceData {
 ///   Another alternative is to try to use [`ANGLE`](https://github.com/gfx-rs/wgpu#angle) and
 ///   [`Backends::GL`](crate::settings::Backends::GL) with the `gles` feature enabled if your
 ///   GPU/drivers support `OpenGL 4.3` / `OpenGL ES 3.0` or later.
-pub fn prepare_windows(
+pub fn acquire_windows(
     mut windows: Query<(MainEntity, &mut ExtractedWindow, Option<&SurfaceData>)>,
     render_device: Res<RenderDevice>,
     sorted_cameras: Res<crate::camera::SortedCameras>,
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
-    #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
-    {
-        // 浏览器的画布纹理只能在当前帧提交。取得纹理后若开始编译管线，
-        // 这一帧可能跳过提交，下一帧必须重新取得纹理。
-        for (_, mut window, _) in &mut windows {
-            window.swap_chain_texture = None;
-            window.swap_chain_texture_view = None;
-        }
-        if !crate::browser_can_present() {
-            return;
-        }
-    }
-
     for (main_entity, mut window, maybe_surface_data) in &mut windows {
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
@@ -464,6 +466,13 @@ pub fn create_surfaces(
         };
 
         if window.size_changed || window.present_mode_changed {
+            #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
+            if !window.size_changed
+                && data.configuration.present_mode
+                    == present_mode(&window, &data.surface.get_capabilities(&render_adapter))
+            {
+                continue;
+            }
             // normally this is dropped on present but we double check here to be safe as failure to
             // drop it will cause validation errors in wgpu
             drop(window.swap_chain_texture.take());

@@ -466,7 +466,13 @@ impl Plugin for RenderPlugin {
                 (run_render_schedule.run_if(renderer_is_ready), send_time).chain(),
             );
             #[cfg(all(target_arch = "wasm32", feature = "webgpu"))]
-            let render_system = render_system.run_if(browser_can_present);
+            let render_system = (
+                view::acquire_windows,
+                view::attach_browser_windows,
+                render_system,
+            )
+                .chain()
+                .run_if(browser_can_present);
             render_app.add_systems(
                 Render,
                 (
