@@ -19,6 +19,8 @@ use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
 
+#[cfg(target_os = "macos")]
+pub(crate) mod late_drawable;
 pub mod screenshot;
 
 use screenshot::ScreenshotPlugin;
@@ -57,8 +59,13 @@ impl Plugin for WindowRenderPlugin {
                     create_surfaces
                         .run_if(need_surface_configuration)
                         .before(prepare_windows),
-                )
-                .add_systems(Render, prepare_windows.in_set(RenderSystems::PrepareViews));
+                );
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("BEVY_MMO_MAC_LATE_DRAWABLE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+                late_drawable::install(render_app);
+                return;
+            }
+            render_app.add_systems(Render, prepare_windows.in_set(RenderSystems::PrepareViews));
         }
     }
 }
