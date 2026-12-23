@@ -38,19 +38,26 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     let speed=select(0.,mesh.uv_b.y,mesh.uv_b.x < -1.5);
     uv.y-=fract(globals.time*speed);
 }
-@if(SURFACE_COVERAGE && VERTEX_UVS_B && !MAY_DISCARD)
+@if(VERTEX_UVS_B && MAY_DISCARD) {
+    let light_dx=dpdx(mesh.uv_b);
+    let light_dy=dpdy(mesh.uv_b);
+}
+@if(VERTEX_UVS_B && MAY_DISCARD && (GRASS_COVERAGE || SURFACE_COVERAGE)) {
+    // 只在遮罩确认像素保留后读取颜色。导数必须在裁切前计算。
+    let mip_scale=exp2(view.mip_bias);
+    let diffuse_dx=dpdx(uv)*mip_scale;
+    let diffuse_dy=dpdy(uv)*mip_scale;
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
+    let tex=textureSampleGrad(diffuse,repeat_sampler,uv,diffuse_dx,diffuse_dy);
+}
+@elif(SURFACE_COVERAGE && VERTEX_UVS_B && !MAY_DISCARD)
     let tex=vec4<f32>(textureSampleBias(diffuse,repeat_sampler,uv,view.mip_bias).rgb,textureSampleBias(coverage,repeat_sampler,uv,view.mip_bias).r);
 @else
     let tex=textureSampleBias(diffuse,repeat_sampler,uv,view.mip_bias);
 @if(SURFACE_PROP_ALPHA)
     alpha=tex.a;
 @if(VERTEX_UVS_B && MAY_DISCARD) {
-    // 在裁切前统一求导，叶隙不再读取光照图。保持原始 UV 和各向异性采样。
-    let light_dx=dpdx(mesh.uv_b);
-    let light_dy=dpdy(mesh.uv_b);
-@if(GRASS_COVERAGE || SURFACE_COVERAGE)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
-@else
+@if(!(GRASS_COVERAGE || SURFACE_COVERAGE))
     if tex.a<params.x{discard;}
     let lm=textureSampleGrad(detail,detail_sampler,mesh.uv_b,light_dx,light_dy);
 }

@@ -523,17 +523,64 @@ struct StaticBatches<M: Material> {
     pending: Vec<(Mesh, Handle<M>, Option<Aabb>)>,
     cells: HashMap<(AssetId<M>, IVec2), usize>,
     merged: usize,
+    #[cfg(target_arch = "wasm32")]
+    nearby: HashMap<(AssetId<M>, IVec2), Vec<usize>>,
 }
 
 impl<M: Material> Default for StaticBatches<M> {
     fn default() -> Self {
-        Self { pending: Vec::new(), cells: HashMap::new(), merged: 0 }
+        Self { pending: Vec::new(), cells: HashMap::new(), merged: 0,
+            #[cfg(target_arch = "wasm32")]
+            nearby: HashMap::new(),
+        }
     }
 }
 
 impl<M: Material> StaticBatches<M> {
     fn insert(&mut self, mesh: Mesh, material: &Handle<M>) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.insert_in_cell(mesh, material, 80., 64.);
+        #[cfg(target_arch = "wasm32")]
+        self.insert_nearby(mesh, material);
+    }
+
+    // 已解码的同材质静态网格只合并提交，原三角面、索引、颜色和两套 UV 保持不变。
+    // 检查相邻格子，避免格线把近邻拆成两次绘制。包围盒仍限制可见性和索引宽度。
+    #[cfg(target_arch = "wasm32")]
+    fn insert_nearby(&mut self, mesh: Mesh, material: &Handle<M>) {
+        let bounds = mesh.get_aabb();
+        if let Some(bounds) = bounds.filter(|bounds| (bounds.half_extents * 2.).max_element() <= 80.) {
+            let cell = (Vec2::new(bounds.center.x, bounds.center.z) / 48.).floor().as_ivec2();
+            let mut best = None;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let key = (material.id(), cell + IVec2::new(dx, dz));
+                    for &index in self.nearby.get(&key).into_iter().flatten() {
+                        let (batch, _, extent) = &self.pending[index];
+                        let previous = extent.unwrap();
+                        let min = previous.min().min(bounds.min());
+                        let max = previous.max().max(bounds.max());
+                        let size = max - min;
+                        if size.max_element() > 80. || batch.count_vertices() + mesh.count_vertices() > u16::MAX as usize {
+                            continue;
+                        }
+                        let score = size.length_squared();
+                        if best.is_none_or(|(_, _, prev_score)| score < prev_score) {
+                            best = Some((index, Aabb::from_min_max(min.into(), max.into()), score));
+                        }
+                    }
+                }
+            }
+            if let Some((index, bounds, _)) = best {
+                let (batch, _, extent) = &mut self.pending[index];
+                batch.merge(&mesh).expect("同布局的静态地物网格合并失败");
+                *extent = Some(bounds);
+                self.merged += 1;
+                return;
+            }
+            self.nearby.entry((material.id(), cell)).or_default().push(self.pending.len());
+        }
+        self.pending.push((mesh, material.clone(), bounds));
     }
 
     fn insert_in_cell(&mut self, mesh: Mesh, material: &Handle<M>, cell_width: f32, max_span: f32) {
