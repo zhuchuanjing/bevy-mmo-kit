@@ -97,7 +97,11 @@ enum Kind {
 }
 
 impl Kind {
-    fn ranges(self) -> [f32; 2] {
+    fn ranges(self, under_load: bool) -> [f32; 2] {
+        if self == Self::Grass && under_load {
+            // 压力下提前抽稀，但保留脚边完整草簇及原可见距离。
+            return [8., 18.];
+        }
         if COMPACT_GEOMETRY {
             return match self {
                 Self::Ground => [22., 50.],
@@ -155,7 +159,7 @@ struct Detail {
 
 #[derive(Default)]
 struct StaticView {
-    camera: Option<(Vec3, f32, bool)>,
+    camera: Option<(Vec3, f32, bool, bool)>,
     revision: u64,
 }
 
@@ -190,6 +194,10 @@ fn prepare(
             if ground.is_some() || extended.is_some() {
                 Kind::Ground
             } else if grass.is_some() {
+                // 公告板由草丛材质绘制，但不能参与草簇抽稀。
+                if range && unlit {
+                    continue;
+                }
                 if range { Kind::Grass } else { Kind::Crown }
             } else if surface.is_some() && !unlit {
                 Kind::Prop
@@ -251,6 +259,7 @@ fn switch(
     transforms: bevy::transform::helper::TransformHelper,
     camera: Single<(&Transform, &Projection), With<MainCamera>>,
     sun: Query<&DirectionalLight, With<SceneSun>>,
+    effect_level: Option<Res<crate::post::EffectLevel>>,
     mut view: Local<StaticView>,
     mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
     mut proxies: Query<(&mut Mesh3d, Option<&ViewVisibility>), Without<Detail>>,
@@ -258,7 +267,8 @@ fn switch(
     let eye = camera.0.translation;
     let scale_squared = scale(camera.1).powi(2);
     let shadows = sun.iter().any(|light| light.shadow_maps_enabled);
-    let current = Some((eye, scale_squared, shadows));
+    let under_load = effect_level.is_some_and(|level| *level != crate::post::EffectLevel::default());
+    let current = Some((eye, scale_squared, shadows, under_load));
     if view.camera != current {
         view.camera = current;
         view.revision += 1;
@@ -289,8 +299,14 @@ fn switch(
         } else {
             ((eye - levels.center).abs() - levels.half).max(Vec3::ZERO).length_squared()
         };
-        let ranges = kind.ranges();
-        let visual = tier(detail.tier, distance_squared * scale_squared, ranges);
+        let ranges = kind.ranges(under_load);
+        let visual_distance_squared = if kind == Kind::Grass && under_load {
+            // 超广角也不会把实际离相机八米内的草切到稀疏档。
+            distance_squared * scale_squared.min(1.)
+        } else {
+            distance_squared * scale_squared
+        };
+        let visual = tier(detail.tier, visual_distance_squared, ranges);
         let independent_shadow = shadows && detail.casts;
         let shadow = if independent_shadow {
             tier(detail.shadow, distance_squared, [ranges[0] * 0.60, ranges[1] * 0.60])
@@ -394,6 +410,18 @@ mod tests {
     use super::*;
     use crate::grass::{self, Shape};
     use std::time::Duration;
+
+    #[test]
+    fn grass_load_reduction_keeps_near_grass_and_other_mesh_ranges() {
+        let normal = Kind::Grass.ranges(false);
+        let reduced = Kind::Grass.ranges(true);
+        assert_eq!(tier(2, 7_f32.powi(2), reduced), 0);
+        assert_eq!(tier(0, 22_f32.powi(2), reduced), 2);
+        assert!(tier(2, 22_f32.powi(2), normal) < 2);
+        for kind in [Kind::Ground, Kind::Prop, Kind::Crown, Kind::Actor] {
+            assert_eq!(kind.ranges(true), kind.ranges(false));
+        }
+    }
 
     #[test]
     fn only_selected_levels_enter_mesh_assets() {

@@ -272,7 +272,7 @@ pub fn coverage_image(name: &str, diffuse: &Image, alpha: Vec<u8>) -> Result<Ima
     Ok(image)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shape {
     Billboard,
     Cross,

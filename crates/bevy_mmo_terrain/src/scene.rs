@@ -533,11 +533,13 @@ impl<M: Material> Default for StaticBatches<M> {
 
 impl<M: Material> StaticBatches<M> {
     fn insert(&mut self, mesh: Mesh, material: &Handle<M>) {
-        const CELL: f32 = 80.;
-        const MAX_SPAN: f32 = 64.;
+        self.insert_in_cell(mesh, material, 80., 64.);
+    }
+
+    fn insert_in_cell(&mut self, mesh: Mesh, material: &Handle<M>, cell_width: f32, max_span: f32) {
         let bounds = mesh.get_aabb();
-        if let Some(bounds) = bounds.filter(|b| (b.half_extents * 2.).max_element() <= MAX_SPAN) {
-            let cell = (Vec2::new(bounds.center.x, bounds.center.z) / CELL).floor().as_ivec2();
+        if let Some(bounds) = bounds.filter(|b| (b.half_extents * 2.).max_element() <= max_span) {
+            let cell = (Vec2::new(bounds.center.x, bounds.center.z) / cell_width).floor().as_ivec2();
             let key = (material.id(), cell);
             if let Some(&index) = self.cells.get(&key) {
                 let (batch, _, extent) = &mut self.pending[index];
@@ -545,7 +547,7 @@ impl<M: Material> StaticBatches<M> {
                 let min = old.min().min(bounds.min());
                 let max = old.max().max(bounds.max());
                 // 限制合批后的裁剪盒和索引宽度。合并的是已解码网格，法线、UV、颜色和绕序均沿用原值。
-                if (max - min).max_element() <= MAX_SPAN && batch.count_vertices() + mesh.count_vertices() <= u16::MAX as usize {
+                if (max - min).max_element() <= max_span && batch.count_vertices() + mesh.count_vertices() <= u16::MAX as usize {
                     batch.merge(&mesh).expect("同布局的静态地物网格合并失败");
                     *extent = Some(Aabb::from_min_max(min.into(), max.into()));
                     self.merged += 1;
@@ -595,9 +597,11 @@ pub fn spawn_grass(
     assert_eq!(raw.len(), patches.iter().map(|b| b.count * 36).sum::<usize>(), "植被数量与清单不符");
     let mut floats = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()));
     let mut palette = HashMap::new();
+    let mut merged = StaticBatches::default();
+    let range = VisibilityRange { start_margin: 0.0..0.0, end_margin: distance..distance, use_aabb: true };
     for patch in patches {
         let shape = shape(patch);
-        let mat = palette.entry((patch.texture, patch.billboard)).or_insert_with(|| {
+        let mat = palette.entry((patch.texture, shape)).or_insert_with(|| {
             let diffuse = sources.texture(Stage::Grass, patch.texture, Some(cutoff));
             let mask = sources.coverage(Stage::Grass, coverage(patch), patch.texture, &diffuse);
             let mut material = Grass::patch(diffuse, light.clone(), min, size, wind, shape);
@@ -608,15 +612,18 @@ pub fn spawn_grass(
         });
         let stems = (0..patch.count).map(|_| std::array::from_fn(|_| floats.next().unwrap()));
         let mesh = grass::mesh(stems, min, size, shape, &elevation);
-        let mut entity = commands.spawn((
-            Landscape,
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(mat.clone()),
-            VisibilityRange { start_margin: 0.0..0.0, end_margin: distance..distance, use_aabb: true },
-        ));
         if patch.billboard {
-            entity.insert(NotShadowCaster);
+            commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), range.clone(), NotShadowCaster));
+        } else {
+            // 小簇共用一次提交。空间范围比地物窄，保留草的细粒度剔除与切档。
+            merged.insert_in_cell(mesh, mat, 36., 36.);
         }
+    }
+    if merged.merged > 0 {
+        info!("草簇合批 {} → {} 批", merged.pending.len() + merged.merged, merged.pending.len());
+    }
+    for (mesh, mat, _) in merged.pending {
+        commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), range.clone()));
     }
 }
 
@@ -782,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn grass_reuses_one_material_per_texture_and_orientation() {
+    fn adjacent_grass_batches_keep_faces_and_billboards_separate() {
         let mut world = World::new();
         let mut meshes = Assets::<Mesh>::default();
         let mut foliage = Assets::<Grass>::default();
@@ -792,7 +799,11 @@ mod tests {
             GrassPatch { texture: 5, count: 1, billboard: false },
             GrassPatch { texture: 5, count: 1, billboard: true },
         ];
-        let raw = vec![0u8; 3 * 36];
+        let raw: Vec<u8> = [4_f32, 8., 12.]
+            .into_iter()
+            .flat_map(|x| [x, 0., -4., 1., 0., 1., 1., 1., 1.])
+            .flat_map(f32::to_le_bytes)
+            .collect();
         {
             let mut commands = world.commands();
             spawn_grass(
@@ -815,7 +826,10 @@ mod tests {
         }
         world.flush();
         assert_eq!(foliage.len(), 2);
-        assert_eq!(meshes.len(), 3);
+        assert_eq!(meshes.len(), 2);
+        let mut face_counts: Vec<_> = meshes.iter().map(|(_, mesh)| mesh.indices().unwrap().len() / 3).collect();
+        face_counts.sort_unstable();
+        assert_eq!(face_counts, [2, 8]);
         assert_eq!(sources.textures, [(Stage::Grass, 5, Some(0.38f32.to_bits())), (Stage::Grass, 5, Some(0.38f32.to_bits()))]);
         assert_eq!(sources.masks, [(Stage::Grass, 5), (Stage::Grass, 5)]);
         // 面向相机的草丛不投射阴影。
