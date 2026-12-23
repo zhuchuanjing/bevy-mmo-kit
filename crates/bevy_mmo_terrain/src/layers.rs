@@ -36,6 +36,12 @@ pub struct LayeredTerrain {
     #[texture(12)]
     #[sampler(13)]
     pub snow_mask: Option<Handle<Image>>,
+    #[cfg(feature = "ground-weather")]
+    #[uniform(5)]
+    pub roof_grid: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(14)]
+    pub roof: Option<Handle<Image>>,
 }
 
 impl Material for LayeredTerrain {

@@ -5,8 +5,13 @@ import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights,globals},shadows::fetch_directional_shadow};
 @if(SCENERY_SNOW) import bevy_mmo_environment::shaders::ground_weather::scenery_snow;
+@if(WEATHER_ROOF) import bevy_mmo_environment::shaders::ground_weather::{sheltered,room_light};
+@if(WEATHER_ROOF) {
+    struct RoofParams { snow: vec4<f32>, grid: vec4<f32> }
+    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> cover: RoofParams;
+    @group(constants::MATERIAL_BIND_GROUP) @binding(14) var roof: texture_2d<f32>;
+}
 @if(SCENERY_SNOW) {
-    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> snow_amount: vec4<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
 }
@@ -72,6 +77,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 }
     }
     var color=tex.rgb;
+@if(WEATHER_ROOF) {
+    let interior_fill=room_light(lights.ambient_color.rgb,N.y);
+    let inside=(interior_fill.x>0. || cover.snow.x>0.) && sheltered(roof,cover.grid,mesh.world_position.xyz);
+}
 @if(VERTEX_UVS_B) {
     let fall_dx=dpdx(mesh.uv)*vec2<f32>(2.,1.)*exp2(view.mip_bias);
     let fall_dy=dpdy(mesh.uv)*vec2<f32>(2.,1.)*exp2(view.mip_bias);
@@ -112,18 +121,18 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     let diffuse_light=max(0.,dot(lit_normal,sun));
     @if(SCENERY_SNOW) {
         var snow_layer=0.;
-        if snow_amount.x>0. {
+        if !inside && cover.snow.x>0. {
             let snow_position=mesh.world_position.xyz;
             let pattern=textureSampleLevel(snow_mask,snow_sampler,snow_position.xz*0.46+snow_position.y*vec2<f32>(0.19,-0.08),0.).rg;
             @if(FOLIAGE) {
                 let crown=params.w<0.;
                 let leaf_body=smoothstep(0.35,0.90,tex.a);
                 let support=select((1.-smoothstep(0.27,0.86,mesh.uv.y))*leaf_body,leaf_body,crown);
-                let coat=scenery_snow(color,snow_position,N.y,support,snow_amount.x,pattern,crown,!crown);
+                let coat=scenery_snow(color,snow_position,N.y,support,cover.snow.x,pattern,crown,!crown);
             }
             @else {
                 let relief=clamp(0.65+0.35*dot(tex.rgb,vec3<f32>(0.21,0.72,0.07))+0.25*slope_mask,0.,1.);
-                let coat=scenery_snow(color,snow_position,N.y,relief,snow_amount.x*snow_amount.w,pattern,false,false);
+                let coat=scenery_snow(color,snow_position,N.y,relief,cover.snow.x*cover.snow.w,pattern,false,false);
             }
             color=coat.rgb;
             snow_layer=coat.a;
@@ -196,7 +205,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     color*=mix(0.28,1.,visibility);
 }
 // 环境光调节烘焙材质，放在角色自发光和技能高亮之前。
-    color*=min(lights.ambient_color.rgb/80.,vec3<f32>(1.));
+    var sky_light=min(lights.ambient_color.rgb/80.,vec3<f32>(1.));
+@if(WEATHER_ROOF)
+    if inside { sky_light+=interior_fill; }
+    color*=sky_light;
 @if(!VERTEX_UVS_B) {
     let rim=pow(clamp(1.-abs(dot(N,V)),0.,1.),2.);
     // 环境系统从日光到月光逐渐降低红蓝比。只在角色材质补柔光，不改变地表和建筑。

@@ -4,10 +4,11 @@
 import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights},shadows::fetch_directional_shadow};
-@if(TERRAIN_WEATHER) import bevy_mmo_environment::shaders::ground_weather::ground_surface_with_mask;
+@if(TERRAIN_WEATHER) import bevy_mmo_environment::shaders::ground_weather::{ground_surface_with_mask,sheltered,room_light};
 @if(TERRAIN_WEATHER) import bevy_pbr::render::mesh_view_bindings::globals;
 @if(TERRAIN_WEATHER)
 {
+    @group(constants::MATERIAL_BIND_GROUP) @binding(14) var roof: texture_2d<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
 }
@@ -23,6 +24,7 @@ struct TerrainUniforms {
     @if(TERRAIN_GROUPS) origins: array<vec4<f32>,6>,
     @if(!TERRAIN_GROUPS) scales_y: array<vec4<f32>,3>,
     @if(TERRAIN_WEATHER) ground_weather: vec4<f32>,
+    @if(TERRAIN_WEATHER) roof_grid: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> terrain: TerrainUniforms;
 @if(TERRAIN_GROUPS)
@@ -203,7 +205,10 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     color*=vec3<f32>(1.)+dry*vec3<f32>(0.12,0.065,-0.02);
     @if(TERRAIN_WEATHER) {
         var film=0.;
-        if max(terrain.ground_weather.x,terrain.ground_weather.y)>0. {
+        let fill=room_light(lights.ambient_color.rgb,n.y);
+        let wet=max(terrain.ground_weather.x,terrain.ground_weather.y)>0.;
+        let inside=(wet || fill.x>0.) && sheltered(roof,terrain.roof_grid,world);
+        if wet && !inside {
             var snow_map=vec2<f32>(0.5,0.);
             if terrain.ground_weather.y>0. {
                 snow_map=textureSampleLevel(snow_mask,snow_sampler,world.xz*0.41,0.).rg;
@@ -253,7 +258,9 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     color*=mix(0.28,1.,visibility);
 }
     // 烘焙光照保留原分布。实时环境光以 Bevy 默认的 80 cd/m² 为参考。
-    let sky_light=min(lights.ambient_color.rgb/80.,vec3<f32>(1.));
+    var sky_light=min(lights.ambient_color.rgb/80.,vec3<f32>(1.));
+    @if(TERRAIN_WEATHER)
+    if inside { sky_light+=fill; }
     let lit=vec4<f32>((color*irradiance*shade+vec3<f32>(specular))*sky_light,1.);
     @if(DISTANCE_FOG) return apply_fog(fog,lit,mesh.world_position.xyz,view.world_position.xyz,mesh.position.xy);
     @else return lit;

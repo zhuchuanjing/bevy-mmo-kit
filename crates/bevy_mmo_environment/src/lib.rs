@@ -5,3 +5,4 @@ pub mod environment;
 pub mod shaders;
 pub mod sky_fog;
 pub mod world_environment;
+pub mod roof;

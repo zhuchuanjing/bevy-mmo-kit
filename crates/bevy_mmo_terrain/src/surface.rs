@@ -33,6 +33,12 @@ pub struct Surface {
     #[texture(12)]
     #[sampler(13)]
     pub snow_mask: Option<Handle<Image>>,
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    pub roof_grid: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(14)]
+    pub roof: Option<Handle<Image>>,
 }
 impl Surface {
     pub fn actor(diffuse: Handle<Image>, spec: Option<Handle<Image>>, coverage: Option<Handle<Image>>, cutoff: f32, clothing: bool) -> Self {
@@ -48,6 +54,10 @@ impl Surface {
             snow: Vec4::ZERO,
             #[cfg(feature = "ground-weather")]
             snow_mask: None,
+            #[cfg(feature = "ground-weather")]
+            roof_grid: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            roof: None,
         }
     }
 }
@@ -80,6 +90,8 @@ impl Material for Surface {
             descriptor.primitive.cull_mode = None;
         }
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            #[cfg(feature = "ground-weather")]
+            fragment.shader_defs.push("WEATHER_ROOF".into());
             #[cfg(feature = "ground-weather")]
             if key.bind_group_data.snow {
                 fragment.shader_defs.push("SCENERY_SNOW".into());

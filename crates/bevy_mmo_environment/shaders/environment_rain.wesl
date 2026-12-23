@@ -1,7 +1,10 @@
 import bevy_pbr::render::forward_io::Vertex;
 import bevy_pbr::render::mesh_view_bindings::view;
 
-struct Rain { volume: vec4<f32>, motion: vec4<f32> }
+import bevy_mmo_environment::shaders::ground_weather::sheltered;
+
+struct Rain { volume: vec4<f32>, motion: vec4<f32>, roof_grid: vec4<f32> }
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var roof: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> rain: Rain;
 
 struct Drop {
@@ -34,6 +37,9 @@ fn vertex(v: Vertex) -> Drop {
     let cell = fract(v.position + (speed * time + drift - rain.volume.xyz) / box_size + 0.5);
     let offset = (cell - 0.5) * box_size;
     let point = rain.volume.xyz + offset;
+    if sheltered(roof, rain.roof_grid, point) {
+        return Drop(vec4<f32>(2., 2., 2., 1.), v.uv, 0., 0.);
+    }
     let direction = normalize(speed);
     let billboard = normalize(cross(direction, view.world_position.xyz - point) + vec3<f32>(0.00001));
     let size = mix(0.028, 0.125, grain);

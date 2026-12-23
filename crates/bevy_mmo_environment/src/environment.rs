@@ -249,6 +249,7 @@ pub fn replace_skybox(
 
 /// 按当前环境帧推进方向光、环境光、天空和降雨。
 pub fn render(
+    roof: Option<Res<crate::roof::WeatherRoof>>,
     mut commands: Commands,
     frame: Res<EnvironmentFrame>,
     time: Res<Time<Real>>,
@@ -304,10 +305,15 @@ pub fn render(
     }
     let volume = (camera.translation + Vec3::Y * 4.).extend(rain);
     let motion = Vec4::new(time.elapsed_secs_f64().rem_euclid(336.) as f32, 0.24 + day * 0.76, snow, 0.);
+    let rain_material = EnvironmentRain {
+        volume, motion,
+        roof_grid: roof.as_ref().map_or(Vec4::ZERO, |r| r.grid),
+        roof: roof.and_then(|r| r.image.clone()),
+    };
     if let Some((_, handle)) = rain_entities.iter().next() {
-        if let Some(mut material) = rains.get_mut(&handle.0) { *material = EnvironmentRain { volume, motion }; }
+        if let Some(mut material) = rains.get_mut(&handle.0) { *material = rain_material; }
     } else {
-        let material = rains.add(EnvironmentRain { volume, motion });
+        let material = rains.add(rain_material);
         commands.spawn((Name::new("地图降水"), EnvironmentScenery, rain_mesh(&mut meshes, material)));
     }
 }

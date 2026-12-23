@@ -12,4 +12,6 @@ The embedded night sky places a procedural Milky Way, dust lanes and star fields
 
 The crate archive includes C# source files under `managed/` for authoritative .NET services. `WorldClock` samples a supplied anchor and rate. `CelestialSky` evaluates the Sun, Moon and star reference directions for a time and location. `WeatherPlan` samples seasonal precipitation and its effect on the ground from the supplied climate and seed. The game supplies climate, map and scene data, player messages, persistence, and time zone.
 
+Use `roof::RoofBuilder` with the scene bounds in world XZ coordinates and a cell size in meters. Add the world-space triangles of static roofs before batching or LOD. Insert the result of `finish` as a `roof::WeatherRoof` resource on each scene change. An empty builder clears the previous roof. Precipitation and `WeatherRoof::sheltered` use the same height and slope tolerance.
+
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.

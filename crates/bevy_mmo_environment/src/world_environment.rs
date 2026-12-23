@@ -80,6 +80,10 @@ pub struct EnvironmentRain {
     pub volume: Vec4,
     #[uniform(0)]
     pub motion: Vec4,
+    #[uniform(0)]
+    pub roof_grid: Vec4,
+    #[texture(1, visibility(vertex))]
+    pub roof: Option<Handle<Image>>,
 }
 impl Material for EnvironmentRain {
     fn vertex_shader() -> ShaderRef { crate::shaders::paths().environment_rain.into() }

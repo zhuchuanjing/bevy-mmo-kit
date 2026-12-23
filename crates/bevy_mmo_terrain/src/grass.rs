@@ -33,6 +33,12 @@ pub struct Grass {
     #[texture(12)]
     #[sampler(13)]
     pub(crate) snow_mask: Option<Handle<Image>>,
+    #[cfg(feature = "ground-weather")]
+    #[uniform(11)]
+    pub(crate) roof_grid: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(14)]
+    pub(crate) roof: Option<Handle<Image>>,
 }
 
 /// 一个局部接触体。坐标使用实际世界中的脚底位置，正向为行进朝向。
@@ -142,6 +148,10 @@ impl Grass {
             snow: Vec4::ZERO,
             #[cfg(feature = "ground-weather")]
             snow_mask: None,
+            #[cfg(feature = "ground-weather")]
+            roof_grid: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            roof: None,
         }
     }
     pub fn with_coverage(mut self, coverage: Handle<Image>) -> Self {
@@ -164,6 +174,10 @@ impl Grass {
             snow: Vec4::ZERO,
             #[cfg(feature = "ground-weather")]
             snow_mask: None,
+            #[cfg(feature = "ground-weather")]
+            roof_grid: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            roof: None,
         }
     }
 }
@@ -214,6 +228,8 @@ impl Material for Grass {
         }
         if let Some(fragment) = desc.fragment.as_mut() {
             fragment.shader_defs.push("FOLIAGE".into());
+            #[cfg(feature = "ground-weather")]
+            fragment.shader_defs.push("WEATHER_ROOF".into());
             #[cfg(feature = "ground-weather")]
             fragment.shader_defs.push("SCENERY_SNOW".into());
             if key.bind_group_data.coverage {

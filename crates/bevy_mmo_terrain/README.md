@@ -37,6 +37,8 @@ format continues to require one to sixteen layers, weights and ground lighting.
 
 ## License
 
+With `ground-weather`, initialize `bevy_mmo_environment::roof::WeatherRoof` and register `scene::bind_weather_roof` in `PostUpdate` before `bevy::asset::AssetEventSystems`. Use `Sources::static_mesh` to pass roof surfaces to the builder. The ground, scenery and character shaders use this map to keep surfaces under cover dry and add warm light indoors at night. Set unused material fields `roof_grid` and `roof` to `Vec4::ZERO` and `None`.
+
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
 
 ### Gate collision switches

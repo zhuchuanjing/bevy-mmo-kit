@@ -120,3 +120,19 @@ fn scenery_snow(
     let frost = pale * mix(0.83, 1., snow_map.x);
     return vec4<f32>(mix(color, frost, snow), snow);
 }
+
+// 屋顶遮挡按世界格心读取，不能对两个高度字节做线性过滤。
+fn sheltered(roof: texture_2d<f32>, grid: vec4<f32>, point: vec3<f32>) -> bool {
+    if grid.z == 0. { return false; }
+    let p = (point.xz-grid.xy)*grid.zw;
+    if any(p<vec2<f32>(0.)) || any(p>=vec2<f32>(textureDimensions(roof,0))) { return false; }
+    let pair = textureLoad(roof,vec2<i32>(p),0).rg;
+    let height = dot(pair,vec2<f32>(255.,65280.));
+    return height>0. && (height-32768.)/32. > point.y+0.5;
+}
+
+// 从天光色温连续过渡到室内暖光，保留材质、烘焙明暗和法线起伏。
+fn room_light(sky: vec3<f32>, up: f32) -> vec3<f32> {
+    let night = 1.-smoothstep(0.51,0.97,sky.r/max(sky.b,0.001));
+    return night*vec3<f32>(0.56,0.385,0.23)*(0.82+0.18*up);
+}

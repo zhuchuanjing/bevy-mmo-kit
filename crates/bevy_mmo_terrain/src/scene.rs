@@ -52,6 +52,12 @@ pub struct TerrainMaterial {
     #[texture(12)]
     #[sampler(13)]
     snow_mask: Option<Handle<Image>>,
+    #[cfg(feature = "ground-weather")]
+    #[uniform(5)]
+    roof_grid: Vec4,
+    #[cfg(feature = "ground-weather")]
+    #[texture(14)]
+    roof: Option<Handle<Image>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -185,6 +191,10 @@ impl TerrainMaterial {
             weather: Vec4::ZERO,
             #[cfg(feature = "ground-weather")]
             snow_mask: None,
+            #[cfg(feature = "ground-weather")]
+            roof_grid: Vec4::ZERO,
+            #[cfg(feature = "ground-weather")]
+            roof: None,
         }
     }
 }
@@ -313,6 +323,9 @@ pub enum Stage {
 
 /// 游戏侧的场景贴图来源。
 pub trait Sources {
+    /// 只在装配时访问原始静态网格。游戏按场景标记屋顶，在合批和生成 LOD 之前投影。
+    fn static_mesh(&mut self, _batch: &Batch, _mesh: &Mesh) {}
+
     /// 载入一张场景颜色贴图。`cutoff` 非空时按该阈值准备裁切透明度。
     fn texture(&mut self, stage: Stage, texture: u32, cutoff: Option<f32>) -> Handle<Image>;
     /// 按外观分类载入与颜色图同尺寸的原始遮罩。
@@ -374,6 +387,7 @@ pub fn spawn_props_with_batching(
         let cutoff = b.cutoff.unwrap_or(DEFAULT_CUTOFF);
         let transparent = matches!(b.mode, Mode::Blend | Mode::Waterfall);
         sight.include(&mesh, b, look);
+        if fixed { sources.static_mesh(b, &mesh); }
         let static_prop = batch_static && b.gate.is_none() && b.moving_gate.is_none() && !transparent;
         if b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.) {
             // 同一个树冠图集被多个材质复用。前向、深度与阴影均要读各自的裁切阈值。
@@ -411,6 +425,10 @@ pub fn spawn_props_with_batching(
                 snow: Vec4::new(0., 0., 0., if transparent || lighting == -3. { 0. } else { 1. }),
                 #[cfg(feature = "ground-weather")]
                 snow_mask: None,
+                #[cfg(feature = "ground-weather")]
+                roof_grid: Vec4::ZERO,
+                #[cfg(feature = "ground-weather")]
+                roof: None,
             })
         });
         if static_prop {
@@ -438,6 +456,46 @@ pub fn spawn_props_with_batching(
         crown_batches.spawn(commands, meshes);
         info!("{} 静态地物合批 {} → {} 批", props.name, count + merged, count);
     }
+}
+
+/// 在切图或新材质加入时绑定屋顶高度图。移除遮挡时插入空的 WeatherRoof。
+/// 使用原有天气 uniform，WebGL2 不新增 uniform buffer。
+#[cfg(feature = "ground-weather")]
+pub fn bind_weather_roof(
+    roof: Res<bevy_mmo_environment::roof::WeatherRoof>,
+    mut land: ResMut<Assets<TerrainMaterial>>,
+    mut extended: ResMut<Assets<ExtendedTerrain>>,
+    mut surfaces: ResMut<Assets<Surface>>,
+    mut foliage: ResMut<Assets<Grass>>,
+    mut added_land: MessageReader<AssetEvent<TerrainMaterial>>,
+    mut added_extended: MessageReader<AssetEvent<ExtendedTerrain>>,
+    mut added_surfaces: MessageReader<AssetEvent<Surface>>,
+    mut added_foliage: MessageReader<AssetEvent<Grass>>,
+) {
+    macro_rules! bind {
+        ($assets:ident, $added:ident $(, $base:ident)?) => {{
+            if roof.is_changed() {
+                $added.clear();
+                for (_, material) in $assets.iter_mut() {
+                    material$(.$base)?.roof_grid = roof.grid;
+                    material$(.$base)?.roof = roof.image.clone();
+                }
+            } else if roof.image.is_some() {
+                for event in $added.read() {
+                    if let AssetEvent::Added { id } = *event
+                        && let Some(mut material) = $assets.get_mut(id)
+                    {
+                        material$(.$base)?.roof_grid = roof.grid;
+                        material$(.$base)?.roof = roof.image.clone();
+                    }
+                }
+            }
+        }};
+    }
+    bind!(land, added_land);
+    bind!(extended, added_extended, base);
+    bind!(surfaces, added_surfaces);
+    bind!(foliage, added_foliage);
 }
 
 /// 将同一份积雪量写入地物与植被。透明特效和角色不挂雪。

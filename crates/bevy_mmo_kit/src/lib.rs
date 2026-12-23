@@ -14,7 +14,7 @@ pub use bevy_mmo_net::{exchange, wire};
 pub use bevy_mmo_net::{native, platform, site};
 #[cfg(target_arch = "wasm32")]
 pub use bevy_mmo_net::web_page;
-pub use bevy_mmo_environment::{area_fog, environment, sky_fog, world_environment};
+pub use bevy_mmo_environment::{area_fog, environment, roof, sky_fog, world_environment};
 pub use bevy_mmo_environment::shaders::SnowMask;
 pub use bevy_mmo_render::{benchmark, post, post_fog, post_ssao, water, WEBGL2};
 #[cfg(not(target_arch = "wasm32"))]
