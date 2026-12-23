@@ -63,6 +63,15 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 }
 @elif(VERTEX_UVS_B)
     let lm=textureSample(detail,detail_sampler,mesh.uv_b);
+@if(!VERTEX_UVS_B) {
+    // 在裁切前取得隐式导数。无高光图的衣物无需读取默认纹理。
+    var gloss=0.;
+    if params.y!=0. { gloss=textureSample(detail,detail_sampler,mesh.uv).r*params.y; }
+}
+@if(SURFACE_COVERAGE && MAY_DISCARD && !VERTEX_UVS_B)
+    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
+@elif(MAY_DISCARD && !VERTEX_UVS_B)
+    if tex.a<params.x{discard;}
     // 植被叶隙已经裁切。只给实际覆盖的像素计算照明与视角。
     let to_eye=view.world_position.xyz-mesh.world_position.xyz;
     let distance2=max(dot(to_eye,to_eye),0.000001);
@@ -184,7 +193,7 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 }
 @if(!VERTEX_UVS_B) {
     // 经典版 CharactorSpecularCutout 使用红通道控制高光强度。
-    let gloss=textureSample(detail,detail_sampler,mesh.uv).r*params.y;
+
     let ndh=saturate(dot(N,normalize(V+sun)));
     if params.z<0. {
         // 漫射在线性空间计算。以原高光遮罩区分布料和金属绣边。
@@ -197,10 +206,12 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
         let direct=vec3<f32>(0.94,0.86,0.72)*(shadow*wrap);
         // 逆光沿布料边缘散射，金属扣饰使用更窄的高光。
         let sheen=grazing*grazing*(0.19+0.42*wrap*shadow)*(1.-metal);
-        let highlight=pow(ndh,mix(24.,94.,metal))*gloss*mix(0.82,2.1,metal)*shadow;
+        var highlight=0.;
+        if gloss!=0. { highlight=pow(ndh,mix(24.,94.,metal))*gloss*mix(0.82,2.1,metal)*shadow; }
         color=tex.rgb*(indirect+direct)+sheen*sqrt(tex.rgb)+highlight*vec3<f32>(1.,0.94,0.81);
     } else {
-        let spec=pow(ndh,60.)*8.*gloss;
+        var spec=0.;
+        if gloss!=0. { spec=pow(ndh,60.)*8.*gloss; }
         let ambient=vec3<f32>(0.7754,0.7942,0.8881);
         let key=vec3<f32>(0.9946,1.,0.806)*0.45*shadow;
         let albedo=pow(max(tex.rgb,vec3<f32>(0.)),vec3<f32>(1./2.2));
@@ -218,7 +229,8 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     if inside { sky_light+=interior_fill; }
     color*=sky_light;
 @if(!VERTEX_UVS_B) {
-    let rim=pow(clamp(1.-abs(dot(N,V)),0.,1.),2.);
+    let edge=clamp(1.-abs(dot(N,V)),0.,1.);
+    let rim=edge*edge;
     // 环境系统从日光到月光逐渐降低红蓝比。只在角色材质补柔光，不改变地表和建筑。
     // 沿视线和上半球提亮面部与衣料，保留原有明暗分区，高光和技能描边由后续逻辑处理。
     let sky=lights.ambient_color.rgb;
@@ -228,10 +240,6 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     if tint.w>0. {color=color*tint.rgb+tint.rgb*tint.w*(rim+0.04);}
     color+=params.w*vec3<f32>(1.,0.71,0.22)*(rim+0.075);
 }
-@if(SURFACE_COVERAGE && MAY_DISCARD && !VERTEX_UVS_B)
-    if textureSampleBias(coverage,repeat_sampler,mesh.uv,view.mip_bias).r<params.x {discard;}
-@elif(MAY_DISCARD && !VERTEX_UVS_B)
-    if tex.a<params.x{discard;}
     @if(DISTANCE_FOG) return apply_fog(fog,vec4<f32>(color,alpha),mesh.world_position.xyz,view.world_position.xyz,mesh.position.xy);
     @else return vec4<f32>(color,alpha);
 }
