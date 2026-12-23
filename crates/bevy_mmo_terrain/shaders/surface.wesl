@@ -31,13 +31,6 @@ import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lig
 
 @fragment
 fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
-    let to_eye=view.world_position.xyz-mesh.world_position.xyz;
-    let distance2=max(dot(to_eye,to_eye),0.000001);
-    let inv_distance=inverseSqrt(distance2);
-    let V=to_eye*inv_distance;
-    let eye_distance=distance2*inv_distance;
-    let N=normalize(mesh.world_normal);
-    let depth=(view.view_from_world * mesh.world_position).z;
     var uv=mesh.uv;
     var alpha=1.;
 @if(VERTEX_UVS_B) {
@@ -63,6 +56,14 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
 }
 @elif(VERTEX_UVS_B)
     let lm=textureSample(detail,detail_sampler,mesh.uv_b);
+    // 植被叶隙已经裁切。只给实际覆盖的像素计算照明与视角。
+    let to_eye=view.world_position.xyz-mesh.world_position.xyz;
+    let distance2=max(dot(to_eye,to_eye),0.000001);
+    let inv_distance=inverseSqrt(distance2);
+    let V=to_eye*inv_distance;
+    let eye_distance=distance2*inv_distance;
+    let N=normalize(mesh.world_normal);
+    let depth=(view.view_from_world * mesh.world_position).z;
     var sun=vec3<f32>(0.35,0.71,-0.61);
     var shadow=1.;
     if lights.n_directional_lights>0u {

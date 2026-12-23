@@ -27,9 +27,11 @@ fn brush(root:vec2<f32>,y:f32,flex:f32,start:u32)->vec3<f32>{
     for(var j=0u;j<16u;j+=2u){
         let head=motion.contacts[start+j];
         if head.w<=0. {break;}
-        let delta=root-head.xz;
-        if dot(delta,delta)>49. {continue;}
         let tail=motion.contacts[start+j+1u];
+        let radius=vec2<f32>(head.w);
+        // 先按真实脚迹包围盒跳过叶片，避免对邻近但未踩到的草求投影。
+        if any(root<min(head.xz,tail.xz)-radius) || any(root>max(head.xz,tail.xz)+radius) {continue;}
+        let delta=root-head.xz;
         let axis=tail.xz-head.xz;
         let t=clamp(dot(delta,axis)/max(0.0001,dot(axis,axis)),0.,1.);
         let away=delta-axis*t;
@@ -109,26 +111,22 @@ fn vertex(input:Vertex)->VertexOutput{
     let right=vec2<f32>(to_camera.y,-to_camera.x)*inverseSqrt(max(dot(to_camera,to_camera),0.000001));
     let side=root+(v.position.x-root.x)*right;
     base=vec3<f32>(side.x,v.position.y,side.y);
-}
     let height=1.-v.uv.y;
     let seed=dot(root,vec2<f32>(11.79,27.41));
     phase=seed+dot(v.position.xz-root,vec2<f32>(1.3,2.1));
-    gain=height*height*params.y*params.z*1.52;
     let lean=vec2<f32>(sin(seed),cos(seed*1.57));
-    let tuft=v.color.a<0.5;
-    let rise=select(0.09*cos(seed),0.17*cos(seed)+0.13*sin(phase),tuft);
-    base+=vec3<f32>(lean.x*0.18*height,rise,lean.y*0.22*height)*height;
-    // 同一片草地以疏密不同的叶扇错开轮廓。只在整簇草纹理内重复，花卉的 UV 不变。
-    if tuft {
-        base.y-=0.065*v.uv.y;
-        out.uv.x=v.uv.x*(2.12+0.43*lean.x)+0.43*lean.y;
-    }
-    // 叶尖偏暖，叶根接受冷色漫反射。沿用地表相位，避免整片草同色。
+    base+=vec3<f32>(lean.x*0.18*height,0.09*cos(seed),lean.y*0.22*height)*height;
     let leaf=mix(vec3<f32>(0.73,0.89,1.16),vec3<f32>(1.22,1.12,0.85),height);
     let meadow=sin(dot(root,vec2<f32>(0.72,-0.54)));
-    let pigment=select(vec3<f32>(1.),vec3<f32>(0.90+0.24*meadow+0.12*lean.y,1.12,1.68-0.24*meadow),tuft);
     let light=(0.51+0.90*height)*(1.+0.15*lean.y+0.14*meadow);
-    out.color=vec4<f32>(v.color.rgb*leaf*pigment*light,1.);
+    out.color=vec4<f32>(v.color.rgb*leaf*light,1.);
+}
+@else {
+    phase=v.color.a;
+    out.color=vec4<f32>(v.color.rgb,1.);
+}
+    let lift=1.-v.uv.y;
+    gain=lift*lift*params.y*params.z*1.52;
 }
 @if(PREPASS_PIPELINE)
     let time=prepass_time.time;
