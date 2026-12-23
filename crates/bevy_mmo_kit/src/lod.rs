@@ -27,6 +27,8 @@ use std::{
 
 /// 世界使用第 0 层，水面与试装沿用各自图层，投影专用网格只给太阳看。
 const SHADOW_LAYER: usize = 31;
+// 两个 WebGL2 入口使用同一套紧凑网格档位，其他后端沿用原有画质配置。
+const COMPACT_GEOMETRY: bool = cfg!(all(target_arch = "wasm32", feature = "webgl-web"));
 pub struct LodPlugin;
 
 /// 角色的刚性分件也按角色档位切换，蒙皮分件可直接通过骨架识别。
@@ -96,6 +98,15 @@ enum Kind {
 
 impl Kind {
     fn ranges(self) -> [f32; 2] {
+        if COMPACT_GEOMETRY {
+            return match self {
+                Self::Ground => [22., 50.],
+                Self::Prop => [22., 50.],
+                Self::Crown => [18., 40.],
+                Self::Grass => [13., 30.],
+                Self::Actor => [19., 40.],
+            };
+        }
         match self {
             Self::Ground => [42., 92.],
             Self::Prop => [38., 85.],

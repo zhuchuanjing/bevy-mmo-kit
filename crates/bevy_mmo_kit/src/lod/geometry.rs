@@ -1,5 +1,5 @@
 //! 只重排已有顶点，完整保留贴图、光照、蒙皮属性和原始碰撞数据。
-use super::Kind;
+use super::{COMPACT_GEOMETRY, Kind};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, VertexAttributeValues as Values},
@@ -16,23 +16,33 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
     let mut last = original.len();
     [false, true].map(|far| {
         let mut ids = match kind {
-            Kind::Ground => ground(pos, far),
+            Kind::Ground => ground(pos, far, COMPACT_GEOMETRY),
             Kind::Grass => {
                 let Some(Values::Float32x2(roots)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
-                grass(&original, roots, far)
+                grass(&original, roots, far, COMPACT_GEOMETRY)
             }
             Kind::Actor | Kind::Prop | Kind::Crown => {
                 if original.len() < 96 || extent <= 0. {
                     return None;
                 }
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。
-                let error = match kind {
-                    Kind::Actor => 0.009,
-                    Kind::Crown => 0.08,
-                    _ => 0.035,
-                } * if far { 2.5 } else { 1. };
+                let (error, percent) = if COMPACT_GEOMETRY {
+                    let error = match kind {
+                        Kind::Actor => 0.018,
+                        Kind::Crown => 0.18,
+                        _ => 0.11,
+                    };
+                    (error * if far { 2.5 } else { 1. }, if far { 16 } else { 42 })
+                } else {
+                    let error = match kind {
+                        Kind::Actor => 0.009,
+                        Kind::Crown => 0.08,
+                        _ => 0.035,
+                    };
+                    (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 })
+                };
                 let mut out = vec![0; original.len()];
-                let target = original.len() / 3 * if far { 35 } else { 65 } / 100 * 3;
+                let target = original.len() / 3 * percent / 100 * 3;
                 let n = meshopt_rs::simplify::simplify(&mut out, &original, pos, target, error / extent);
                 out.truncate(n);
                 out
@@ -78,17 +88,23 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
 
 // 宽叶草由两扇各六点组成。去掉腰部，保留两边根部、叶尖、整套 UV 和风参数。
 // 交叉草与公告板按原根部位置稳定抽稀，近景和稀疏小批始终保留全部落点。
-fn grass(ids: &[u32], roots: &[[f32; 2]], far: bool) -> Vec<u32> {
+fn grass(ids: &[u32], roots: &[[f32; 2]], far: bool, compact: bool) -> Vec<u32> {
     let tuft = ids.get(2) == Some(&3);
     let stride = if tuft { 24 } else { 6 };
     let mut out = Vec::with_capacity(ids.len());
     let first = roots[ids[0] as usize];
+    let discard = match (compact, far) {
+        (true, true) => 11,
+        (true, false) => 5,
+        (false, true) => 6,
+        (false, false) => 2,
+    };
     for face in ids.chunks_exact(stride) {
         let i = face[0];
         let root = roots[i as usize];
         // 两个交叉面使用同一个种子。保留第一簇，确保单株花草不会整个消失。
         let hash = root[0].to_bits().wrapping_mul(0x9e3779b9) ^ root[1].to_bits().wrapping_mul(0x85ebca6b);
-        if root != first && ids.len() >= 96 && hash >> 28 < if far { 6 } else { 2 } {
+        if root != first && ids.len() >= 96 && hash >> 28 < discard {
             continue;
         }
         if tuft {
@@ -103,18 +119,23 @@ fn grass(ids: &[u32], roots: &[[f32; 2]], far: bool) -> Vec<u32> {
 }
 
 // 每块四边保留全部采样点，任意相邻档位都共享完整边。扇面偏差过大的区域继续细分。
-fn ground(pos: &[[f32; 3]], far: bool) -> Vec<u32> {
+fn ground(pos: &[[f32; 3]], far: bool, compact: bool) -> Vec<u32> {
     let row = pos.iter().take_while(|p| p[0] == pos[0][0]).count();
     if row < 2 || !pos.len().is_multiple_of(row) {
         return Vec::new();
     }
     let mut out = Vec::new();
     let (nx, nz) = (pos.len() / row - 1, row - 1);
-    let width = if far { 8 } else { 4 };
+    let (width, error) = match (compact, far) {
+        (true, true) => (16, 0.24),
+        (true, false) => (8, 0.10),
+        (false, true) => (8, 0.105),
+        (false, false) => (4, 0.045),
+    };
     for x in (0..nx).step_by(width) {
         for z in (0..nz).step_by(width) {
             let (w, h) = (width.min(nx - x), width.min(nz - z));
-            tile(&mut out, pos, row, x * row + z, w, h, if far { 0.105 } else { 0.045 });
+            tile(&mut out, pos, row, x * row + z, w, h, error);
         }
     }
     out
@@ -122,7 +143,7 @@ fn ground(pos: &[[f32; 3]], far: bool) -> Vec<u32> {
 
 fn tile(out: &mut Vec<u32>, pos: &[[f32; 3]], row: usize, base: usize, w: usize, h: usize, error: f32) {
     let id = |x: usize, z: usize| base + x * row + z;
-    if w == h && matches!(w, 4 | 8) {
+    if w == h && w >= 4 && w.is_power_of_two() {
         let c = w / 2;
         let center = id(c, c);
         let perimeter = |i: usize| match (i / w, i % w) {
@@ -161,10 +182,11 @@ fn tile(out: &mut Vec<u32>, pos: &[[f32; 3]], row: usize, base: usize, w: usize,
             }
             return;
         }
-        if w == 8 {
-            for i in [0, 4] {
-                for j in [0, 4] {
-                    tile(out, pos, row, id(i, j), 4, 4, error);
+        if w > 4 {
+            let step = w / 2;
+            for i in [0, step] {
+                for j in [0, step] {
+                    tile(out, pos, row, id(i, j), step, step, error);
                 }
             }
             return;
@@ -189,8 +211,8 @@ mod tests {
         for (nx, nz) in [(33, 33), (65, 65), (10, 15)] {
             let mut pos: Vec<_> = (0..nx * nz).map(|i| [(i / nz) as f32, 0., -((i % nz) as f32)]).collect();
             pos[3 * nz + 2][1] = 10.;
-            for far in [false, true] {
-                let ids = ground(&pos, far);
+            for (compact, far) in [(false, false), (false, true), (true, false), (true, true)] {
+                let ids = ground(&pos, far, compact);
                 assert!(ids.len() < 6 * (nx - 1) * (nz - 1));
                 assert!(ids.contains(&((3 * nz + 2) as u32)));
                 let mut area = 0.;
@@ -213,6 +235,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compact_ground_removes_seven_eighths_of_flat_distant_triangles() {
+        let pos: Vec<_> = (0..65 * 65).map(|i| [(i / 65) as f32, 0., -((i % 65) as f32)]).collect();
+        assert_eq!(ground(&pos, true, true).len() / 3, 1024);
+        assert_eq!(ground(&pos, true, false).len() / 3, 2048);
     }
 
     #[test]
