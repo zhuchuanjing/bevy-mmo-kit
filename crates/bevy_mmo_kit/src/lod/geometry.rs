@@ -126,12 +126,13 @@ fn ground(pos: &[[f32; 3]], far: bool, compact: bool) -> Vec<u32> {
     }
     let mut out = Vec::new();
     let (nx, nz) = (pos.len() / row - 1, row - 1);
-    let (width, error) = match (compact, far) {
-        (true, true) => (16, 0.24),
-        (true, false) => (8, 0.10),
-        (false, true) => (8, 0.105),
-        (false, false) => (4, 0.045),
-    };
+    if compact {
+        let (step, error) = if far { (8, 1.2) } else { (4, 0.65) };
+        if nx.is_multiple_of(step) && nz.is_multiple_of(step) {
+            return compact_ground(pos, row, nx, nz, step, error);
+        }
+    }
+    let (width, error) = if far { (8, 0.105) } else { (4, 0.045) };
     for x in (0..nx).step_by(width) {
         for z in (0..nz).step_by(width) {
             let (w, h) = (width.min(nx - x), width.min(nz - z));
@@ -141,9 +142,93 @@ fn ground(pos: &[[f32; 3]], far: bool, compact: bool) -> Vec<u32> {
     out
 }
 
+// 先按高度误差细分，再共同使用每条边上的节点。块外沿保留所有点，切档处也不会开裂。
+fn compact_ground(pos: &[[f32; 3]], row: usize, nx: usize, nz: usize, step: usize, error: f32) -> Vec<u32> {
+    let index = |x, z| x * row + z;
+    let mut corners = vec![false; pos.len()];
+    for x in 0..=nx {
+        corners[index(x, 0)] = true;
+        corners[index(x, nz)] = true;
+    }
+    for z in 0..=nz {
+        corners[index(0, z)] = true;
+        corners[index(nx, z)] = true;
+    }
+    let mut leaves = Vec::new();
+    for x in (0..nx).step_by(step) {
+        for z in (0..nz).step_by(step) {
+            split_ground(pos, row, [x, z, step], error, &mut corners, &mut leaves);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut ring = Vec::with_capacity(4 * step);
+    for [x, z, span] in leaves {
+        ring.clear();
+        for edge in 0..4 {
+            for t in 0..span {
+                let i = match edge {
+                    0 => index(x + t, z),
+                    1 => index(x + span, z + t),
+                    2 => index(x + span - t, z + span),
+                    _ => index(x, z + span - t),
+                };
+                if corners[i] {
+                    ring.push(i as u32);
+                }
+            }
+        }
+        if ring.len() == 4 {
+            let [a, b, d, c] = [ring[0], ring[1], ring[2], ring[3]];
+            out.extend([a, b, c, b, d, c]);
+        } else {
+            let mid = index(x + span / 2, z + span / 2) as u32;
+            for i in 0..ring.len() {
+                out.extend([mid, ring[i], ring[(i + 1) % ring.len()]]);
+            }
+        }
+    }
+    out
+}
+
+fn split_ground(pos: &[[f32; 3]], row: usize, tile: [usize; 3], error: f32, corners: &mut [bool], leaves: &mut Vec<[usize; 3]>) {
+    let [x, z, span] = tile;
+    let index = |a, b| (x + a) * row + z + b;
+    let a = pos[index(0, 0)][1];
+    let b = pos[index(span, 0)][1];
+    let c = pos[index(0, span)][1];
+    let d = pos[index(span, span)][1];
+    let flat = span == 1 || (0..=span).all(|i| {
+        (0..=span).all(|j| {
+            let u = i as f32 / span as f32;
+            let v = j as f32 / span as f32;
+            let height = if i + j <= span {
+                a + (b - a) * u + (c - a) * v
+            } else {
+                d + (c - d) * (1. - u) + (b - d) * (1. - v)
+            };
+            (pos[index(i, j)][1] - height).abs() <= error
+        })
+    });
+    if !flat {
+        let half = span / 2;
+        for i in [0, half] {
+            for j in [0, half] {
+                split_ground(pos, row, [x + i, z + j, half], error, corners, leaves);
+            }
+        }
+        return;
+    }
+    corners[index(0, 0)] = true;
+    corners[index(span, 0)] = true;
+    corners[index(0, span)] = true;
+    corners[index(span, span)] = true;
+    leaves.push(tile);
+}
+
 fn tile(out: &mut Vec<u32>, pos: &[[f32; 3]], row: usize, base: usize, w: usize, h: usize, error: f32) {
     let id = |x: usize, z: usize| base + x * row + z;
-    if w == h && w >= 4 && w.is_power_of_two() {
+    if w == h && matches!(w, 4 | 8) {
         let c = w / 2;
         let center = id(c, c);
         let perimeter = |i: usize| match (i / w, i % w) {
@@ -182,11 +267,10 @@ fn tile(out: &mut Vec<u32>, pos: &[[f32; 3]], row: usize, base: usize, w: usize,
             }
             return;
         }
-        if w > 4 {
-            let step = w / 2;
-            for i in [0, step] {
-                for j in [0, step] {
-                    tile(out, pos, row, id(i, j), step, step, error);
+        if w == 8 {
+            for i in [0, 4] {
+                for j in [0, 4] {
+                    tile(out, pos, row, id(i, j), 4, 4, error);
                 }
             }
             return;
@@ -238,9 +322,9 @@ mod tests {
     }
 
     #[test]
-    fn compact_ground_removes_seven_eighths_of_flat_distant_triangles() {
+    fn compact_ground_retains_a_small_fraction_of_flat_distant_triangles() {
         let pos: Vec<_> = (0..65 * 65).map(|i| [(i / 65) as f32, 0., -((i % 65) as f32)]).collect();
-        assert_eq!(ground(&pos, true, true).len() / 3, 1024);
+        assert!(ground(&pos, true, true).len() / 3 < 512);
         assert_eq!(ground(&pos, true, false).len() / 3, 2048);
     }
 
