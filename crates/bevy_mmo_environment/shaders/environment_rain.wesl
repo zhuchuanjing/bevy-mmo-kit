@@ -45,13 +45,16 @@ fn vertex(v: Vertex) -> Drop {
     let size = mix(0.028, 0.125, grain);
     let snow_corner = point + vec3<f32>(0., 1., 0.) * ((v.uv.y - 0.5) * size)
         + billboard * ((v.uv.x - 0.5) * size);
-    let rain_corner = point + direction * (v.uv.y * mix(0.33, 0.72, grain)) + billboard * ((v.uv.x - 0.5) * mix(0.014, 0.035, grain));
+    let rain_corner = point + direction * (v.uv.y * mix(0.13, 0.32, grain))
+        + billboard * ((v.uv.x - 0.5) * mix(0.006, 0.016, grain));
     let corner = select(rain_corner, snow_corner, flake);
     var out: Drop;
     out.position = view.clip_from_world * vec4<f32>(corner, 1.);
     out.uv = v.uv;
     let edge = vec3<f32>(1.) - smoothstep(vec3<f32>(0.4), vec3<f32>(0.5), abs(cell - 0.5));
-    let fade = (edge.x * edge.y * edge.z) * smoothstep(0.4, 2.0, distance(point, view.world_position.xyz));
+    let camera_distance = distance(point, view.world_position.xyz);
+    let close_fade = select(smoothstep(0.75, 2.6, camera_distance), smoothstep(0.4, 2.0, camera_distance), flake);
+    let fade = edge.x * edge.y * edge.z * close_fade;
     let density = min(rain_amount + snow_amount, 1.);
     out.opacity = select(0., fade * sqrt(intensity), fract(v.position.x * 489.) < density);
     out.flake = select(0., 1., flake);
@@ -62,5 +65,5 @@ fn fragment(in: Drop) -> @location(0) vec4<f32> {
     let streak = (1. - abs(in.uv.x * 2. - 1.)) * sin(in.uv.y * 3.141593);
     let flake = 1. - smoothstep(0.13, 0.47, distance(in.uv, vec2<f32>(0.5)));
     let tint = mix(vec3<f32>(0.45, 0.56, 0.72), vec3<f32>(0.85, 0.91, 1.), in.flake);
-    return vec4<f32>(tint * (0.29 + 0.71 * rain.motion.y), mix(streak * 0.78, flake * 0.96, in.flake) * in.opacity);
+    return vec4<f32>(tint * (0.29 + 0.71 * rain.motion.y), mix(streak * 0.54, flake * 0.96, in.flake) * in.opacity);
 }
