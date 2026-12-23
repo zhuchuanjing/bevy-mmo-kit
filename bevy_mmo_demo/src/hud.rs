@@ -44,9 +44,9 @@ pub struct Hud {
 
 #[derive(Default, Eq, PartialEq)]
 enum Mode {
-    #[default]
     Auto,
-    Follow,
+    #[default]
+    Always,
     Hidden,
 }
 
@@ -155,7 +155,7 @@ pub fn setup(mut commands: Commands, village: Res<Village>, server: Res<AssetSer
         location: IVec2::MIN,
         target: (usize::MAX, 0, 0),
         clock: None,
-        mode: Mode::Auto,
+        mode: Mode::default(),
     });
 }
 
@@ -222,15 +222,15 @@ pub fn update(
     }
     if keys.just_pressed(KeyCode::KeyU) {
         hud.mode = match hud.mode {
-            Mode::Auto => Mode::Follow,
-            Mode::Follow => Mode::Hidden,
+            Mode::Auto => Mode::Always,
+            Mode::Always => Mode::Hidden,
             Mode::Hidden => Mode::Auto,
         };
     }
     let alpha = match hud.mode {
         Mode::Auto => tour.hud,
-        Mode::Follow if tour.on_road => 1.,
-        _ => 0.,
+        Mode::Always => 1.,
+        Mode::Hidden => 0.,
     };
     if alpha != hud.alpha {
         visibility.get_mut(hud.root).unwrap().set_if_neq(if alpha > 0. { Visibility::Inherited } else { Visibility::Hidden });
@@ -363,7 +363,10 @@ mod tests {
         app.update();
         let root = app.world().resource::<Hud>().root;
         let visible = |app: &App| app.world().get::<Visibility>(root) != Some(&Visibility::Hidden);
-        assert!(!visible(&app));
+        assert!(visible(&app));
+        let hud = app.world().resource::<Hud>();
+        assert_eq!(app.world().get::<Text>(hud.name).unwrap().0, NAMES[0]);
+        assert!(app.world().get::<Text>(hud.goal).unwrap().0.contains("水镜先生"));
         for runner in 0..2 {
             for riding in [false, true] {
                 let walk = app.world().resource::<Walk>();
@@ -380,7 +383,7 @@ mod tests {
                 assert!(app.world().get::<Text>(hud.goal).unwrap().0.contains(if riding { "许劭" } else { "水镜先生" }));
             }
         }
-        for (auto, expected) in [(0., true), (1., false), (1., true)] {
+        for (auto, expected) in [(1., false), (0., false), (0., true)] {
             app.world_mut().resource_mut::<Tour>().hud = auto;
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.reset_all();

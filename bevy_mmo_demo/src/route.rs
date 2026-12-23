@@ -8,6 +8,7 @@ use bevy_mmo_kit::{
 };
 
 pub const HOME: [Vec2; 2] = [Vec2::new(527.65, 77.), Vec2::new(529., 76.8)];
+pub const HOME_YAW: [f32; 2] = [-2.78, 2.94];
 pub const SPEED: f32 = 4.;
 
 #[derive(Resource)]

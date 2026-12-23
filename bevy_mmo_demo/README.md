@@ -1,5 +1,15 @@
 # 卧龙村 · Wolong Village
 
+**[下载 0.1.2](https://github.com/zhuchuanjing/bevy-mmo-kit/releases/tag/wolong-demo-v0.1.2)**　[Windows x64](https://github.com/zhuchuanjing/bevy-mmo-kit/releases/download/wolong-demo-v0.1.2/bevy_mmo_demo-windows-x86_64.zip) · [macOS Apple Silicon](https://github.com/zhuchuanjing/bevy-mmo-kit/releases/download/wolong-demo-v0.1.2/bevy_mmo_demo-macos-arm64.zip) · [Linux x86_64](https://github.com/zhuchuanjing/bevy-mmo-kit/releases/download/wolong-demo-v0.1.2/bevy_mmo_demo-linux-x86_64.tar.gz)
+
+解压整个压缩包。Windows 双击 `bevy_mmo_demo.exe`，macOS 打开「卧龙村」，Linux 进入解压目录运行 `./bevy_mmo_demo`。Windows 和 Linux 请保留程序旁的 `assets` 目录。应用从开场起就显示游戏界面，按 **U** 在常显、隐藏、只在跟拍时显示之间切换。
+
+![村口的两名角色、马匹、状态栏和小地图](../docs/images/wolong-hud.png)
+
+Linux 包在 Fedora 44 x86_64 上编译，需要 glibc 2.43、X11 或 XWayland、Fontconfig、ALSA 和支持 BC7 或 ASTC 的图形驱动。macOS 包使用本地临时签名，未经 Apple 公证。Windows 包在 64 位 Windows 上通过 MSVC 工具链编译，未做代码签名。
+
+## 从源码运行
+
 在仓库根目录运行以下命令。首次构建需要 Rust 1.97.1 或更新版本和 Cargo 依赖，启动后直接进入卧龙村，无需账号、游戏服、Redis 或网络连接。
 
 ```sh
@@ -8,15 +18,17 @@ cargo run --release -p bevy_mmo_demo
 
 The standalone Bevy 0.20 desktop demo opens directly into Wolong Village. It uses the local kit crates and the assets in this directory. Run the command above from the repository root. To move the built executable to another machine with the same platform, copy the entire `assets` directory next to it. A GPU supporting ASTC or BC7 is required. Linux builds use X11. Install a system font with Simplified Chinese glyphs, such as Noto Sans CJK SC, to read the quest text.
 
-Press **4** to follow the runner or **9** to join the rider. The portrait, health and mana bars, village map, weather and current quest appear during chase shots. **U** cycles through automatic display, continuous display along the route and hidden. **H** toggles the separate performance readout.
+Press **4** to follow the runner or **9** to join the rider. The portrait, health and mana bars, village map, weather and current quest are visible from the opening shot. **U** cycles through always visible, hidden and chase shots only. **H** toggles the separate performance readout.
 
 ## 自动演示
 
-![卧龙村巡村实景，显示角色状态、小地图与任务距离](../docs/images/wolong-hud.png)
+| Windows · 步行跟拍 | macOS · 骑乘抵达 |
+| --- | --- |
+| ![步行寻找晋陵](../docs/images/wolong-walk.png) | ![骑马抵达李芫处](../docs/images/wolong-rider.png) |
 
 每轮 180 秒，开场看月亮、银河和人物。约第 12 秒出发，约第 15 秒由夜景切到清晨。镜头跟随空手跑步的角色，轮换追尾、侧跟、正面回望、低角度仰拍和远景。到达师傅身边时，镜头用 13 秒环绕一圈，从 5.60 米推近到 1.36 米。随后换另一名角色骑马继续，下一轮男女互换。
 
-出发和骑马后的追尾镜头各保留约 9 秒游戏界面，长途骑行每 48 秒再显示一次。小地图随人物移动，箭头随人物转向。任务追踪显示到下一个交互点的剩余路程，按寻路结果计算。角色名“云骁”和“青鸾”仅用于离线演示，生命和法力取该轮职业的 1 级初始值。中文使用系统字体，Linux 可安装思源黑体或 Noto Sans CJK SC。
+默认全程显示界面。选择只在跟拍时显示后，出发和骑马时各显示约 9 秒，长途骑行每 48 秒再显示一次。小地图随人物移动，箭头随人物转向。任务追踪显示到下一个交互点的剩余路程，按寻路结果计算。角色名“云骁”和“青鸾”仅用于离线演示，生命和法力取该轮职业的 1 级初始值。中文使用系统字体，Linux 可安装思源黑体或 Noto Sans CJK SC。
 
 路程取自《将魂三国》卧龙村任务。两条职业线经过水镜先生、晋陵、王虎、青萍、童渊或王越、许劭、许岚，回师门后去钱掌柜、左慈和李芫处。程序读取随地图提供的任务点，使用玩家寻路和同样的 NPC 接近距离。两条线路分别约 800、813 米，包含约 152 米跑步。演示只展示行进过程，不交接任务。
 
@@ -34,12 +46,14 @@ Press **4** to follow the runner or **9** to join the rider. The portrait, healt
 | R | 依次切到小雨、大雨、暴雨和晴天，保留当前积水进度 |
 | N | 推进 12 小时，快速对照日景和夜景 |
 | T | 推进 6 小时，保持当前天气进度 |
-| U | 在自动显示、巡村时常显、隐藏游戏界面之间切换 |
+| U | 依次切换为隐藏、只在跟拍时显示、全程显示 |
 | H | 显示或隐藏左下角时间、天气和帧率，默认隐藏 |
 | F12 | 截图保存到当前工作目录 |
 | Esc | 退出 |
 
 夜空中的星带随天球旋转，云层、雨幕和雾会遮挡星光。镜头位于村口时，按 7 再按 R 可以查看湿石、落雨和逐渐扩大的水洼。切回晴天后积水逐渐消退。演示默认请求完整后处理、草木和三级级联阴影。引擎在持续低于 30 FPS 时临时减轻效果，帧率稳定后逐档恢复。
+
+![卧龙村大雪中的骑行与任务指引](../docs/images/wolong-snow-ride.png)
 
 ## 代码和资源
 

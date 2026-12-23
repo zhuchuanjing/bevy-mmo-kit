@@ -139,6 +139,13 @@ pub fn move_camera(
     tour.riding = t >= ride_start;
     tour.hud = 0.;
     tour.on_road = t >= OPEN;
+    if !tour.on_road {
+        // 开场、固定机位、下一轮换人时，小地图始终指向场内正在待机的主角。
+        tour.position = walk.position(crate::route::HOME[tour.runner]);
+        tour.yaw = crate::route::HOME_YAW[tour.runner];
+        tour.distance = 0.;
+        tour.weight = 0.;
+    }
     let (eye, target) = if t == -2. {
         (Vec3::new(473., 156., -99.), Vec3::new(465., 152., -94.))
     } else if t == -3. {
