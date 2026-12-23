@@ -5,7 +5,6 @@ use bevy::{
     mesh::{Indices, VertexAttributeValues as Values},
     prelude::*,
 };
-use std::collections::HashMap;
 
 pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] {
     let Ok(Values::Float32x3(pos)) = mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) else { return [None, None] };
@@ -14,37 +13,25 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
     if original.is_empty() {
         return [None, None];
     }
-    let crown = (kind == Kind::Crown && original.len() >= 96).then(|| CrownPieces::new(&original, pos));
     let mut last = original.len();
     [false, true].map(|far| {
-        let make_indices = || match kind {
+        let mut ids = match kind {
             Kind::Ground => ground(pos, far, COMPACT_GEOMETRY),
             Kind::Grass => {
-                match mesh.attribute(Mesh::ATTRIBUTE_UV_1) {
-                    Some(Values::Float32x2(roots)) => grass(&original, roots, far, COMPACT_GEOMETRY),
-                    _ => Vec::new(),
-                }
+                let Some(Values::Float32x2(roots)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
+                grass(&original, roots, far, COMPACT_GEOMETRY)
             }
             Kind::Actor | Kind::Prop | Kind::Crown => {
                 if original.len() < 96 || extent <= 0. {
-                    return Vec::new();
+                    return None;
                 }
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。
-                let (error, percent) = if COMPACT_GEOMETRY {
-                    let error = match kind {
-                        Kind::Actor => 0.018,
-                        Kind::Crown => 0.18,
-                        _ => 0.11,
-                    };
-                    (error * if far { 2.5 } else { 1. }, if far { 16 } else { 42 })
-                } else {
-                    let error = match kind {
-                        Kind::Actor => 0.009,
-                        Kind::Crown => 0.08,
-                        _ => 0.035,
-                    };
-                    (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 })
+                let error = match kind {
+                    Kind::Actor => 0.009,
+                    Kind::Crown => 0.08,
+                    _ => 0.035,
                 };
+                let (error, percent) = (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 });
                 let mut out = vec![0; original.len()];
                 let target = original.len() / 3 * percent / 100 * 3;
                 let n = meshopt_rs::simplify::simplify(&mut out, &original, pos, target, error / extent);
@@ -52,7 +39,6 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
                 out
             }
         };
-        let mut ids = crown.as_ref().and_then(|pieces| pieces.sparse(far)).unwrap_or_else(make_indices);
         if ids.is_empty() || ids.len() * 100 > last * 94 {
             return None;
         }
@@ -89,101 +75,6 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
         out.set_skinned_mesh_bounds(mesh.skinned_mesh_bounds().cloned());
         Some(out)
     })
-}
-
-/// 树冠的大量叶片是独立卡片，通常没有可供折叠的内部边。按整组去除密集重叠叶片。
-struct CrownPieces<'a> {
-    indices: &'a [u32],
-    pieces: Vec<usize>,
-    bounds: Vec<(Vec3, Vec3)>,
-    faces: Vec<usize>,
-}
-
-impl<'a> CrownPieces<'a> {
-    fn new(indices: &'a [u32], positions: &[[f32; 3]]) -> Self {
-        let mut parent: Vec<_> = (0..positions.len()).collect();
-        for face in indices.chunks_exact(3) {
-            let a = piece_root(&mut parent, face[0] as usize);
-            for &vertex in &face[1..] {
-                let b = piece_root(&mut parent, vertex as usize);
-                parent[b] = a;
-            }
-        }
-        let mut faces = vec![0; positions.len()];
-        let mut bounds = vec![(Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)); positions.len()];
-        let pieces = indices.chunks_exact(3).map(|triangle| {
-            let root = piece_root(&mut parent, triangle[0] as usize);
-            faces[root] += 1;
-            let (lo, hi) = &mut bounds[root];
-            for &vertex in triangle {
-                let p = Vec3::from(positions[vertex as usize]);
-                *lo = lo.min(p);
-                *hi = hi.max(p);
-            }
-            root
-        }).collect();
-        Self { indices, pieces, bounds, faces }
-    }
-
-    fn sparse(&self, far: bool) -> Option<Vec<u32>> {
-        let cell = if COMPACT_GEOMETRY { 1.25 } else { 0.85 };
-        let cell = if far { 2. * cell } else { cell };
-        let mut winners = HashMap::new();
-        let mut kept = vec![true; self.faces.len()];
-        for (root, (&count, &(lo, hi))) in self.faces.iter().zip(&self.bounds).enumerate() {
-            let span = hi - lo;
-            // 连续枝片、较大的轮廓面、独处的小簇维持原网格。
-            if count == 0 || count > 8 || span.max_element() > 4. {
-                continue;
-            }
-            let key = ((lo + hi) / (2. * cell)).floor().as_ivec3();
-            let size = span.length_squared();
-            let winner = winners.entry(key).or_insert((root, size));
-            if root == winner.0 {
-                continue;
-            }
-            if size > winner.1 {
-                kept[winner.0] = false;
-                *winner = (root, size);
-            } else {
-                kept[root] = false;
-            }
-        }
-        let count: usize = self.faces.iter().zip(&kept).filter_map(|(&n, &keep)| keep.then_some(n)).sum();
-        if count * 300 > self.indices.len() * 94 {
-            return None;
-        }
-        let mut out = Vec::with_capacity(count * 3);
-        for (&root, triangle) in self.pieces.iter().zip(self.indices.chunks_exact(3)) {
-            if kept[root] {
-                out.extend_from_slice(triangle);
-            }
-        }
-        Some(out)
-    }
-}
-
-fn piece_root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
-#[cfg(test)]
-#[test]
-fn crowded_crown_keeps_whole_cards_and_isolated_foliage() {
-    let positions = [
-        [0.05, 0.15, 0.1], [0.55, 0.15, 0.1], [0.05, 0.65, 0.1], [0.55, 0.65, 0.1],
-        [0.18, 0.22, 0.2], [0.42, 0.22, 0.2], [0.18, 0.46, 0.2], [0.42, 0.46, 0.2],
-        [5.05, 0.15, 0.1], [5.55, 0.15, 0.1], [5.05, 0.65, 0.1], [5.55, 0.65, 0.1],
-    ];
-    let faces = [0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6, 8, 9, 10, 9, 11, 10];
-    let pieces = CrownPieces::new(&faces, &positions);
-    for far in [false, true] {
-        assert_eq!(pieces.sparse(far).unwrap(), [0, 1, 2, 1, 3, 2, 8, 9, 10, 9, 11, 10]);
-    }
 }
 
 // 宽叶草由两扇各六点组成。去掉腰部，保留两边根部、叶尖、整套 UV 和风参数。
