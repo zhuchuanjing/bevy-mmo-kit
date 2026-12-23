@@ -9,7 +9,7 @@ description = "Offline Wolong Village showcase for Bevy MMO Kit"
 [dependencies]
 bevy_mmo_kit = { path = "../crates/bevy_mmo_kit" }
 bevy = { version = "0.20", default-features = false, features = [
-    "multi_threaded", "default_font", "x11", "bevy_ui_render", "bevy_winit",
+    "multi_threaded", "system_font_discovery", "x11", "bevy_ui_render", "bevy_winit",
     "bevy_pbr", "bevy_post_process", "png", "ktx2", "zstd_rust",
 ] }
 serde = { version = "1", features = ["derive"] }

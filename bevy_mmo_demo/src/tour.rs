@@ -30,6 +30,7 @@ pub struct Tour {
     pub riding: bool,
     pub position: Vec3,
     pub yaw: f32,
+    pub hud: f32,
 }
 
 fn smooth(t: f32) -> f32 {
@@ -52,6 +53,21 @@ fn orbit_start(path: &Path) -> f32 {
 }
 fn mount_at(path: &Path) -> f32 {
     orbit_start(path) + ORBIT
+}
+
+// 每个追尾段留出完整的游戏视角。镜头拉到角色侧面时，原版界面平滑淡出。
+fn gameplay(base: camera::Orbit, height: f32, elapsed: f32, hud: &mut f32) -> (camera::Orbit, f32) {
+    let t = elapsed.rem_euclid(48.);
+    *hud = smooth(t / 0.6) * smooth((9. - t) / 0.8);
+    let (mut orbit, mut h) = bevy_mmo_kit::trail::travelling(base, height, elapsed);
+    if t < 9. {
+        let k = if elapsed >= 48. && t < 1. { 1. - smooth(t) } else { smooth((t - 6.) / 3.) };
+        orbit.yaw = base.yaw.lerp(orbit.yaw, k);
+        orbit.pitch = 0.37f32.lerp(orbit.pitch, k);
+        orbit.distance = (if height > 1.5 { 7.8f32 } else { 6.2f32 }).lerp(orbit.distance, k);
+        h = height.lerp(h, k);
+    }
+    (orbit, h)
 }
 
 pub fn move_camera(
@@ -121,6 +137,7 @@ pub fn move_camera(
     let t = tour.t;
     let ride_start = mount_at(path);
     tour.riding = t >= ride_start;
+    tour.hud = 0.;
     tour.on_road = t >= OPEN;
     let (eye, target) = if t == -2. {
         (Vec3::new(473., 156., -99.), Vec3::new(465., 152., -94.))
@@ -164,7 +181,7 @@ pub fn move_camera(
         let base = camera::Orbit { yaw: path.yaw(d, 2.1) + swing * 0.46, pitch: 0.30 + 0.12 * swing, distance: 5.6 + 1.45 * swing };
         let (lens, height) = if around < 0. {
             // 停下前回到追尾机位，接入环绕镜头。
-            let (lens, h) = bevy_mmo_kit::trail::travelling(base, 1.14, t - OPEN);
+            let (lens, h) = gameplay(base, 1.14, t - OPEN, &mut tour.hud);
             let k = smooth(-around / 4.);
             let angle = (lens.yaw - base.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             (camera::Orbit { yaw: base.yaw + angle * k, pitch: base.pitch.lerp(lens.pitch, k), distance: base.distance.lerp(lens.distance, k) }, 1.14f32.lerp(h, k))
@@ -189,7 +206,7 @@ pub fn move_camera(
         let yaw = path.yaw(d, 3.6) + 0.41 * (0.046 * d).sin();
         let pitch = 0.29 + 0.13 * (0.028 * d).sin();
         let range = 7.4 + 1.5 * (0.038 * d).sin();
-        let (lens, height) = bevy_mmo_kit::trail::travelling(camera::Orbit { yaw, pitch, distance: range }, 1.82, elapsed);
+        let (lens, height) = gameplay(camera::Orbit { yaw, pitch, distance: range }, 1.82, elapsed, &mut tour.hud);
         let target = feet + Vec3::Y * height;
         let proposed = target + camera::offset(lens.yaw, lens.pitch, lens.distance);
         (bevy_mmo_kit::trail::tour_eye(&walk.ground, &walk.solids, target, proposed).unwrap_or(proposed), target)
@@ -209,10 +226,11 @@ pub fn caption(mut commands: Commands) {
     let root = commands
         .spawn((
             Caption,
+            Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
-                left: px(24),
-                top: px(22),
+                left: px(20),
+                bottom: px(20),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(5),
                 padding: UiRect::axes(px(15), px(10)),
@@ -223,8 +241,8 @@ pub fn caption(mut commands: Commands) {
             BorderColor::all(Color::srgb(0.94, 0.76, 0.46)),
         ))
         .id();
-    commands.spawn((ChildOf(root), Text::new("W O L O N G   /   V I L L A G E"), TextFont { font_size: FontSize::Px(12.), ..default() }, TextColor(Color::srgb(1., 0.84, 0.56))));
-    commands.spawn((ChildOf(root), Readout, Text::new(""), TextFont { font_size: FontSize::Px(16.), ..default() }, TextColor(Color::WHITE)));
+    commands.spawn((ChildOf(root), Text::new("W O L O N G   /   V I L L A G E"), crate::hud::system_text(12.), TextColor(Color::srgb(1., 0.84, 0.56))));
+    commands.spawn((ChildOf(root), Readout, Text::new(""), crate::hud::system_text(16.), TextColor(Color::WHITE)));
 }
 
 pub fn status(
@@ -269,6 +287,7 @@ pub fn capture(
     target: Option<Res<bevy_mmo_kit::capture::CaptureTarget>>,
     walk: Res<Walk>,
     mut shot: Local<Option<usize>>,
+    mut gameplay_shots: Local<[[bool; 2]; 2]>,
     mut skyline: Local<bool>,
     mut moon: Local<bool>,
     tour: Res<Tour>,
@@ -290,6 +309,12 @@ pub fn capture(
     } else if tour.t < SKY && !*skyline {
         *skyline = true;
         bevy_mmo_kit::capture::save(&mut commands, texture(), dir.0.join(format!("sky-{}.png", tour.runner)).to_string_lossy());
+    }
+    let shot_taken = &mut gameplay_shots[tour.runner][usize::from(tour.riding)];
+    if !*shot_taken && tour.hud == 1. && tour.distance >= if tour.riding { 22. } else { 16. } {
+        let leg = if tour.riding { "ride" } else { "walk" };
+        bevy_mmo_kit::capture::save(&mut commands, texture(), dir.0.join(format!("{leg}-{}.png", tour.runner)).to_string_lossy());
+        *shot_taken = true;
     }
     let progress = tour.t - orbit_start(&walk.paths[tour.runner]);
     if (ORBIT * 0.5..ORBIT).contains(&progress) && *shot != Some(tour.runner) {
@@ -404,6 +429,17 @@ mod tests {
             println!("角色 {i} 追尾 {behind}/{moving}，侧跟 {side}，回望 {front}，仰拍 {sky}，最短跟距 {min_chase:.2}，环绕 {turn:.3} 弧度，镜头距离 {near:.2} 至 {far:.2}");
             assert!(min_chase >= 3., "角色 {i} 跟跑时镜头过近 {min_chase}");
             assert!(turn.abs() > 6.2 && near < 1.5 && far > 5. && behind > 75 && side > 50 && front > 50 && sky > 25);
+        }
+    }
+}
+
+#[test]
+fn gameplay_shots_fade_before_side_views() {
+    let mut opacity = 0.;
+    for start in [0., 48., 96.] {
+        for (offset, alpha) in [(0., 0.), (0.3, 0.5), (4., 1.), (8., 1.), (9., 0.), (21., 0.)] {
+            gameplay(camera::Orbit::default(), 1.14, start + offset, &mut opacity);
+            assert!((opacity - alpha).abs() < 0.001);
         }
     }
 }

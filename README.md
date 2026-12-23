@@ -10,6 +10,10 @@ Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from t
 
 Run `cargo run --release -p bevy_mmo_demo` to visit [Wolong Village / 卧龙村](bevy_mmo_demo). The three-minute tour follows the original quest destinations on foot and on horseback, with regional game music, dynamic weather, responsive foliage and a 10× clock between time-of-day cuts. All assets ship with the project. No game server is needed.
 
+![The character running through Wolong Village with the live minimap and quest tracker](docs/images/wolong-hud.png)
+
+Press **4** to follow the runner or **9** to ride through the village. The map tracks the character and the quest panel shows the remaining path distance. Press **U** to change when the interface appears.
+
 ## Weather showcase
 
 ![Snow in Wolong Village, with white drifts on the stone road and snow caught on branches](docs/images/weather/wolong-snow.png)

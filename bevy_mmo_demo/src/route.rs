@@ -20,6 +20,7 @@ pub struct Walk {
 
 pub struct Path {
     points: Vec<(f32, Vec2)>,
+    pub stops: Vec<(f32, Vec2)>,
     pub stop: f32,
     pub length: f32,
 }
@@ -27,14 +28,28 @@ pub struct Path {
 impl Path {
     fn new(start: Vec2, goals: &[Vec2], ground: &Ground) -> Self {
         // 与正式游戏点击 NPC 一致。路径节点直接使用玩家寻路结果，镜头可以前瞻，人物不抄近道。
-        let route = bevy_mmo_kit::trail::itinerary(ground, start, goals, (8f32 * 8. * 0.15).sqrt()).expect("任务引导目标不可达");
+        let range = (8f32 * 8. * 0.15).sqrt();
+        let route = bevy_mmo_kit::trail::itinerary(ground, start, goals, range).expect("任务引导目标不可达");
         let mut points = vec![(0., start)];
         let mut length = 0.;
         for p in route {
             length += points.last().unwrap().1.distance(p);
             points.push((length, p));
         }
-        Self { points, length, stop: length }
+        // 按路线顺序寻找首次进入交互范围的节点。同一师门的两次访问不能合并。
+        let mut next = 0;
+        let stops = goals
+            .iter()
+            .map(|&goal| {
+                next += points[next..].iter().position(|(_, p)| p.distance(goal) <= range + 0.001).expect("未经过任务目标");
+                (points[next].0, goal)
+            })
+            .collect();
+        Self { points, stops, length, stop: length }
+    }
+
+    pub fn destination(&self, d: f32) -> usize {
+        self.stops.partition_point(|(at, _)| *at <= d).min(self.stops.len() - 1)
     }
 
     pub fn at(&self, distance: f32) -> Vec2 {
