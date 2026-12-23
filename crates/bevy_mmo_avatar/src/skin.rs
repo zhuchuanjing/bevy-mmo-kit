@@ -157,12 +157,28 @@ impl Part {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.norm)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
             .with_inserted_indices(Indices::U32(self.indices));
+        mesh.compress_indices();
         let inverse = if n == 0 {
             None
         } else {
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, self.weights);
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(self.joint_ids));
             mesh = mesh.with_generated_skinned_mesh_bounds().map_err(|e| format!("分件 {} 蒙皮边界无效：{e:?}", self.name))?;
+            // Bevy 的动态边界构造需要原始权重和关节编号，先算完边界再紧凑存放。
+            // 只压缩能逐值还原的属性，不给长武器和面部骨骼引入量化位移。
+            if n <= 256 {
+                let Some(VertexAttributeValues::Uint16x4(ids)) = mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) else { unreachable!() };
+                let mut attr = Mesh::ATTRIBUTE_JOINT_INDEX;
+                let bytes = VertexAttributeValues::Uint8x4(ids.into_iter().map(|row| row.map(|i| i as u8)).collect());
+                attr.format = (&bytes).into();
+                mesh.insert_attribute(attr, bytes);
+            }
+            if let Some(VertexAttributeValues::Float32x4(weights)) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+                && weights.iter().flatten().all(|&w| (w * 255.).round() as u8 as f32 / 255. == w)
+            {
+                mesh.quantize_joint_weights(bevy::mesh::AttributeQuantization::Unorm8)
+                    .map_err(|e| format!("分件 {} 权重压缩失败：{e:?}", self.name))?;
+            }
             Some(poses.add(self.inv.iter().map(Mat4::from_cols_array).collect::<Vec<_>>()))
         };
         Ok(Binding { name: self.name, mesh: meshes.add(mesh), joints: self.joints, inverse, parent: self.parent })
@@ -226,6 +242,34 @@ mod tests {
                 let b = track[i.min(len - 1)];
                 let weight = if b[0] > a[0] { (t - a[0]) / (b[0] - a[0]) } else { 0. };
                 assert_eq!(keys(track, t), Some((a, b, weight)), "{len} 帧，时刻 {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn compact_equipment_keeps_bind_bounds_and_exact_weights() {
+        for (n, w) in [(256, 1.), (17, 0.5), (257, 0.25)] {
+            let part = Part {
+                name: "披肩".into(), pos: vec![[0.; 3], [1.; 3], [1., 0., 0.]], norm: vec![[0., 1., 0.]; 3],
+                uv: vec![[0.; 2]; 3], indices: vec![0, 1, 2], joints: (0..n).collect(),
+                inv: vec![Mat4::IDENTITY.to_cols_array(); n], weights: vec![[w, 1.-w, 0., 0.]; 3],
+                joint_ids: vec![[(n-1) as u16, 0, 0, 0]; 3], texture: String::new(), spec: None, slot: String::new(),
+                parent: None, orb: false, mask: 0,
+            };
+            let mut meshes = Assets::default();
+            let bind = part.prepare(&mut meshes, &mut Assets::default()).unwrap();
+            let mesh = meshes.get(&bind.mesh).unwrap();
+            assert!(mesh.skinned_mesh_bounds().is_some());
+            assert!(matches!(mesh.indices(), Some(Indices::U16(ids)) if ids == &[0, 1, 2]));
+            match mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).unwrap() {
+                VertexAttributeValues::Uint8x4(ids) => assert_eq!(ids[2][0] as usize, n-1),
+                VertexAttributeValues::Uint16x4(ids) => assert_eq!(ids[2][0], 256),
+                _ => panic!("装备骨骼编号格式错误"),
+            }
+            match mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).unwrap() {
+                VertexAttributeValues::Unorm8x4(weights) => assert_eq!(weights[2][0] as f32 / 255., w),
+                VertexAttributeValues::Float32x4(weights) => assert_eq!(weights[2][0], w),
+                _ => panic!("装备权重格式错误"),
             }
         }
     }

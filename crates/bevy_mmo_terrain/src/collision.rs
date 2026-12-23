@@ -2,15 +2,56 @@
 use crate::grid::Grid;
 use bevy::{
     math::Affine3A,
-    picking::mesh_picking::ray_cast::{Backfaces, ray_mesh_intersection},
+    picking::mesh_picking::ray_cast::{Backfaces, RayMeshHit, ray_mesh_intersection},
     prelude::*,
 };
 use std::{collections::HashMap, io};
 
+// 同桶的相邻墙面和地面共用顶点。索引直接交给 Bevy，不在每次移动或点击时解压。
+#[derive(Default)]
+struct Bucket {
+    vertices: Vec<[f32; 3]>,
+    ids: Vec<u8>,
+}
+
+impl Bucket {
+    fn pack(&mut self) {
+        self.vertices.shrink_to_fit();
+        if self.vertices.len() < 6 || !self.ids.is_empty() { return; }
+        let mut ids = Vec::with_capacity(self.vertices.len());
+        let mut unique = Vec::new();
+        let mut table = HashMap::new();
+        for &v in &self.vertices {
+            let index = *table.entry(v.map(f32::to_bits)).or_insert_with(|| {
+                unique.push(v);
+                unique.len() - 1
+            });
+            let Ok(index) = u8::try_from(index) else { return };
+            ids.push(index);
+        }
+        if unique.len() * 12 + ids.len() >= self.vertices.len() * 12 { return; }
+        unique.shrink_to_fit();
+        self.vertices = unique;
+        self.ids = ids;
+    }
+
+    fn expanded(&self) -> std::borrow::Cow<'_, [[f32; 3]]> {
+        if self.ids.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.vertices);
+        }
+        std::borrow::Cow::Owned(self.ids.iter().map(|&i| self.vertices[i as usize]).collect())
+    }
+
+    fn hit(&self, ray: Ray3d) -> Option<RayMeshHit> {
+        let indices = (!self.ids.is_empty()).then_some(self.ids.as_slice());
+        ray_mesh_intersection(ray, &Affine3A::IDENTITY, &self.vertices, None, indices, None, Backfaces::Include)
+    }
+}
+
 #[derive(Default)]
 pub struct Models {
-    walls: HashMap<IVec2, Vec<[f32; 3]>>,
-    triangles: HashMap<IVec2, Vec<[f32; 3]>>,
+    walls: HashMap<IVec2, Bucket>,
+    triangles: HashMap<IVec2, Bucket>,
     decks: HashMap<IVec2, f32>,
 }
 
@@ -18,7 +59,11 @@ impl Models {
     pub fn add_layer(&mut self, layer: &Self) -> io::Result<()> {
         for (to, from) in [(&mut self.walls, &layer.walls), (&mut self.triangles, &layer.triangles)] {
             for (&cell, vertices) in from {
-                to.entry(cell).or_default().extend_from_slice(vertices);
+                let bucket = to.entry(cell).or_default();
+                let mut merged = bucket.expanded().into_owned();
+                merged.extend_from_slice(&vertices.expanded());
+                *bucket = Bucket { vertices: merged, ids: Vec::new() };
+                bucket.pack();
             }
         }
         for (&id, &height) in &layer.decks {
@@ -33,9 +78,16 @@ impl Models {
         for (to, from) in [(&mut self.walls, &layer.walls), (&mut self.triangles, &layer.triangles)] {
             for (cell, vertices) in from {
                 let bucket = to.get_mut(cell).unwrap();
-                debug_assert!(bucket.ends_with(vertices));
-                bucket.truncate(bucket.len() - vertices.len());
-                if bucket.is_empty() { to.remove(cell); }
+                let n = if vertices.ids.is_empty() { vertices.vertices.len() } else { vertices.ids.len() };
+                let mut merged = bucket.expanded().into_owned();
+                debug_assert!(merged.ends_with(&vertices.expanded()));
+                merged.truncate(merged.len() - n);
+                if merged.is_empty() {
+                    to.remove(cell);
+                } else {
+                    *bucket = Bucket { vertices: merged, ids: Vec::new() };
+                    bucket.pack();
+                }
             }
         }
         for id in layer.decks.keys() { self.decks.remove(id); }
@@ -61,7 +113,7 @@ impl Models {
             let b = Self::cell(p.max(q).max(r).min(Vec2::new(w as f32 * 0.5, 0.)));
             for u in a.x..=b.x {
                 for v in a.y..=b.y {
-                    result.walls.entry(IVec2::new(u, v)).or_default().extend(tri.map(|v| v.to_array()));
+                    result.walls.entry(IVec2::new(u, v)).or_default().vertices.extend(tri.map(|v| v.to_array()));
                 }
             }
         }
@@ -78,11 +130,12 @@ impl Models {
                 return Err(io::Error::other(format!("surfaces.bin 支撑格 {id} 无效或重复")));
             }
             let bucket = Self::cell(Vec2::new(cell.x as f32 + 0.5, -cell.y as f32 - 0.5) * 0.5);
-            let vertices = result.triangles.entry(bucket).or_default();
+            let vertices = &mut result.triangles.entry(bucket).or_default().vertices;
             if !vertices.chunks_exact(3).any(|t| t == tri) {
                 vertices.extend(tri);
             }
         }
+        for bucket in result.walls.values_mut().chain(result.triangles.values_mut()) { bucket.pack(); }
         Ok(result)
     }
 
@@ -104,7 +157,7 @@ impl Models {
         for vertices in meshes.into_iter().flatten() {
             let blocked = |level| {
                 let ray = Ray3d::new(Vec3::new(from.x, level, -from.y), dir);
-                ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY, vertices, None, None, None, Backfaces::Include)
+                vertices.hit(ray)
                     .is_some_and(|hit| hit.distance <= length && hit.normal.y.abs() < 0.65)
             };
             if blocked(floor + 1.4) {
@@ -152,7 +205,7 @@ impl Models {
         let base = deck.map_or((level, terrain_normal), |&y| (y, Vec3::Y));
         let Some(vertices) = self.triangles.get(&Self::cell(Vec2::new(p.x, -p.y))) else { return base };
         let ray = Ray3d::new(Vec3::new(p.x, base.0 + 0.35, -p.y), Dir3::NEG_Y);
-        ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY, vertices, None, None, None, Backfaces::Include)
+        vertices.hit(ray)
             .filter(|hit| hit.distance <= 0.7 && hit.normal.y.abs() > 0.65)
             .map_or(base, |hit| {
                 let n = if hit.normal.y < 0. { -hit.normal } else { hit.normal };
@@ -179,10 +232,8 @@ impl Models {
         }
         let mut nearest = None;
         let mut limit = max_distance;
-        let mut check = |vertices: &[[f32; 3]], faces| {
-            if let Some(hit) = ray_mesh_intersection::<u32>(
-                ray, &Affine3A::IDENTITY, vertices, None, None, None, faces,
-            ) && hit.distance > 0. && hit.distance <= limit {
+        let mut check = |intersection: Option<RayMeshHit>| {
+            if let Some(hit) = intersection && hit.distance > 0. && hit.distance <= limit {
                 nearest = Some(hit.point);
                 limit = hit.distance;
             }
@@ -193,7 +244,7 @@ impl Models {
         let bound = IVec2::splat(4096);
         crossed_cells(a / 4., b / 4., -bound, bound, |cell| {
             for mesh in [self.walls.get(&cell), self.triangles.get(&cell)].into_iter().flatten() {
-                check(mesh, Backfaces::Include);
+                check(mesh.hit(ray));
             }
         });
         // 高度场使用 Unity 的正 Z，以及与 terrain::chunks 相同的对角线和绕序。
@@ -207,7 +258,8 @@ impl Models {
             let (x, z) = (cell.x as usize, cell.y as usize);
             let right = vertex(x + 1, z);
             let up = vertex(x, z + 1);
-            check(&[vertex(x, z), right, up, vertex(x + 1, z + 1), up, right], Backfaces::Cull);
+            check(ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY,
+                &[vertex(x, z), right, up, vertex(x + 1, z + 1), up, right], None, None, None, Backfaces::Cull));
         });
         nearest
     }
@@ -333,7 +385,7 @@ mod tests {
         for reverse in [false, true] {
             let mut tri = [[0., 4., 0.], [1., 4.5, 0.], [0., 4., -1.]];
             if reverse { tri.swap(1, 2); }
-            models.triangles.insert(Models::cell(Vec2::new(p.x, -p.y)), tri.to_vec());
+            models.triangles.insert(Models::cell(Vec2::new(p.x, -p.y)), Bucket { vertices: tri.to_vec(), ids: vec![] });
             models.decks.clear();
             assert_eq!(models.support(p, 0., terrain), (0., terrain));
             assert_eq!(models.support(p, 5., terrain), (5., terrain));
@@ -345,6 +397,27 @@ mod tests {
             models.decks.insert(IVec2::ZERO, 7.);
             assert_eq!(models.support(p, 0., terrain), (7., Vec3::Y));
         }
+    }
+
+    #[test]
+    fn compact_buckets_preserve_faces_and_moving_layers() {
+        let quad = [[0., 0., 0.], [1., 0., 0.], [0., 0., -1.], [1., 0., 0.], [1., 0., -1.], [0., 0., -1.]];
+        let cell = IVec2::ZERO;
+        let mut layer = Models::default();
+        let bucket = layer.walls.entry(cell).or_default();
+        bucket.vertices.extend(quad);
+        let ray = Ray3d::new(Vec3::new(0.25, 3., -0.5), Dir3::NEG_Y);
+        let hit = bucket.hit(ray).unwrap();
+        bucket.pack();
+        assert_eq!(bucket.ids, [0, 1, 2, 1, 3, 2]);
+        assert_eq!(hit.point, bucket.hit(ray).unwrap().point);
+        let mut walls = Models::default();
+        walls.add_layer(&layer).unwrap();
+        walls.add_layer(&layer).unwrap();
+        walls.remove_layer(&layer);
+        assert_eq!(walls.walls[&cell].expanded().as_ref(), &quad);
+        walls.remove_layer(&layer);
+        assert!(walls.walls.is_empty());
     }
 
     #[test]

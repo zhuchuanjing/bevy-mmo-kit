@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_terrain"
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 description = "Height fields, layered terrain, scenery batching, grass, scene assembly."
 license = "MIT OR Apache-2.0"

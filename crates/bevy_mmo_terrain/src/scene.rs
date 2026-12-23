@@ -22,6 +22,32 @@ use std::collections::HashMap;
 #[derive(Component, Clone)]
 pub struct Landscape;
 
+/// 静态空间块。来源只持有紧凑原始数据，靠近时由 LodPlugin 重建，不持有网格句柄。
+#[derive(Component)]
+pub struct LandscapeChunk {
+    pub bounds: Aabb,
+    parts: Vec<BuildMesh>,
+}
+type BuildMesh = Box<dyn Fn() -> Mesh + Send + Sync>;
+
+impl LandscapeChunk {
+    pub fn rebuild(&self) -> Mesh {
+        let mut parts = self.parts.iter().map(|build| build());
+        let mut mesh = parts.next().expect("静态分区不能为空");
+        for next in parts {
+            mesh.merge(&next).expect("静态分区重建时网格布局发生变化");
+        }
+        // 只压缩标准范围内的颜色。带有高亮或用第四通道保存风相的整批保留原值。
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+            && colors.iter().all(|c| c[3] == 1. && c[..3].iter().all(|v| (0.0..=1.0).contains(v)))
+        {
+            mesh.quantize_colors(bevy::mesh::AttributeQuantization::Unorm8).expect("静态颜色应为四分量");
+        }
+        mesh.compress_indices();
+        mesh
+    }
+}
+
 /// 裁切材质未给出阈值时使用的默认值。
 pub const DEFAULT_CUTOFF: f32 = 0.45;
 
@@ -235,6 +261,21 @@ pub fn spawn_terrain<M: Material>(
     }
 }
 
+/// 与 spawn_terrain 使用相同的分块。仅保留一份共享高度场，由 LodPlugin 装卸网格。
+pub fn spawn_terrain_chunks<M: Material>(
+    commands: &mut Commands, land: &mut Assets<M>, material: M, heights: &[f32],
+    grid: [usize; 2], origin: Vec2, size: Vec2,
+) {
+    let surface = land.add(material);
+    let heights = std::sync::Arc::<[f32]>::from(heights);
+    for tile in ground_mesh::tiles(&heights, grid, origin, size) {
+        let bounds = tile.bounds(&heights);
+        let h = heights.clone();
+        let build = move || tile.build(&h);
+        commands.spawn((Landscape, LandscapeChunk { bounds, parts: vec![Box::new(build)] }, MeshMaterial3d(surface.clone())));
+    }
+}
+
 /// 把角色位置与朝向写进所有地表材质。站立时避免每帧重新上传整套地形绑定。
 pub fn player_shadow(mats: &mut Assets<TerrainMaterial>, hero: &Transform) {
     let player = player_pose(hero);
@@ -323,6 +364,9 @@ pub enum Stage {
 
 /// 游戏侧的场景贴图来源。
 pub trait Sources {
+    /// 启用后由 LodPlugin 按相机范围装卸静态网格。未安装插件的场景沿用原装配方式。
+    fn partitioned(&self) -> bool { false }
+
     /// 只在装配时访问原始静态网格。游戏按场景标记屋顶，在合批和生成 LOD 之前投影。
     fn static_mesh(&mut self, _batch: &Batch, _mesh: &Mesh) {}
 
@@ -374,7 +418,9 @@ pub fn spawn_props_with_batching(
     let mut crowns = HashMap::new();
     let mut surface_batches = StaticBatches::default();
     let mut crown_batches = StaticBatches::default();
+    let mut encoder = sources.partitioned().then(scenery::packed::Encoder::default);
     for (b, look) in props.batches {
+        let before = bytes;
         let fixed = b.gate.is_none() && b.moving_gate.is_none() && matches!(b.mode, Mode::Opaque | Mode::Mask);
         let mut mesh = scenery::decode(&mut bytes, b.vertices, b.indices, fixed).unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
         if b.mode == Mode::Water {
@@ -389,6 +435,10 @@ pub fn spawn_props_with_batching(
         sight.include(&mesh, b, look);
         if fixed { sources.static_mesh(b, &mesh); }
         let static_prop = batch_static && b.gate.is_none() && b.moving_gate.is_none() && !transparent;
+        let rebuild = encoder.as_mut().filter(|_| fixed).map(|encoder| {
+            let packed = encoder.pack(&before[..before.len() - bytes.len()], b.vertices, b.indices);
+            Box::new(move || packed.mesh()) as BuildMesh
+        });
         if b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.) {
             // 同一个树冠图集被多个材质复用。前向、深度与阴影均要读各自的裁切阈值。
             let mat = crowns.entry((b.texture, cutoff.to_bits())).or_insert_with(|| {
@@ -397,9 +447,9 @@ pub fn spawn_props_with_batching(
                 foliage.add(Grass::crown(diffuse, props.light.clone(), coverage, look.lighting, cutoff))
             });
             if static_prop {
-                crown_batches.insert(mesh, mat);
+                crown_batches.insert(mesh, mat, rebuild);
             } else {
-                commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone())));
+                spawn_batch(commands, meshes, mesh, mat.clone(), rebuild);
             }
             continue;
         }
@@ -432,10 +482,10 @@ pub fn spawn_props_with_batching(
             })
         });
         if static_prop {
-            surface_batches.insert(mesh, mat);
+            surface_batches.insert(mesh, mat, rebuild);
             continue;
         }
-        let mut prop = commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone())));
+        let mut prop = spawn_batch(commands, meshes, mesh, mat.clone(), rebuild);
         if let Some(gate) = &b.gate {
             prop.insert(gate.clone());
         }
@@ -519,8 +569,58 @@ pub fn scenery_snow(surfaces: &mut Assets<Surface>, foliage: &mut Assets<Grass>,
     }
 }
 
+// 分区模式在解码本批后只累计包围盒、顶点数与重建来源，避免进图时展开整张地图。
+enum Geometry {
+    Ready(Mesh),
+    Deferred { vertices: usize, parts: Vec<BuildMesh> },
+}
+
+impl Geometry {
+    fn new(mesh: Mesh, build: Option<BuildMesh>) -> Self {
+        match build {
+            Some(build) => Self::Deferred { vertices: mesh.count_vertices(), parts: vec![build] },
+            None => Self::Ready(mesh),
+        }
+    }
+
+    fn vertices(&self) -> usize {
+        match self {
+            Self::Ready(mesh) => mesh.count_vertices(),
+            Self::Deferred { vertices, .. } => *vertices,
+        }
+    }
+
+    fn merge(&mut self, next: Mesh, build: Option<BuildMesh>) {
+        match self {
+            Self::Ready(mesh) => mesh.merge(&next).expect("同布局的静态地物网格合并失败"),
+            Self::Deferred { vertices, parts } => {
+                *vertices += next.count_vertices();
+                parts.push(build.expect("分区缺少原始数据"));
+            }
+        }
+    }
+
+    fn spawn<'a, M: Material>(self, commands: &'a mut Commands, meshes: &mut Assets<Mesh>, material: Handle<M>, bounds: Option<Aabb>) -> bevy::ecs::system::EntityCommands<'a> {
+        let mut entity = commands.spawn((Landscape, MeshMaterial3d(material)));
+        match self {
+            Self::Deferred { parts, .. } => {
+                entity.insert(LandscapeChunk { bounds: bounds.expect("分区缺少包围盒"), parts });
+            }
+            Self::Ready(mesh) => { entity.insert(Mesh3d(meshes.add(mesh))); }
+        }
+        entity
+    }
+}
+
+fn spawn_batch<'a, M: Material>(
+    commands: &'a mut Commands, meshes: &mut Assets<Mesh>, mesh: Mesh, material: Handle<M>, build: Option<BuildMesh>,
+) -> bevy::ecs::system::EntityCommands<'a> {
+    let bounds = build.as_ref().and_then(|_| mesh.get_aabb());
+    Geometry::new(mesh, build.filter(|_| bounds.is_some())).spawn(commands, meshes, material, bounds)
+}
+
 struct StaticBatches<M: Material> {
-    pending: Vec<(Mesh, Handle<M>, Option<Aabb>)>,
+    pending: Vec<(Geometry, Handle<M>, Option<Aabb>)>,
     cells: HashMap<(AssetId<M>, IVec2), usize>,
     merged: usize,
     #[cfg(target_arch = "wasm32")]
@@ -537,17 +637,17 @@ impl<M: Material> Default for StaticBatches<M> {
 }
 
 impl<M: Material> StaticBatches<M> {
-    fn insert(&mut self, mesh: Mesh, material: &Handle<M>) {
+    fn insert(&mut self, mesh: Mesh, material: &Handle<M>, build: Option<BuildMesh>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.insert_in_cell(mesh, material, 80., 64.);
+        self.insert_in_cell(mesh, material, 80., 64., build);
         #[cfg(target_arch = "wasm32")]
-        self.insert_nearby(mesh, material);
+        self.insert_nearby(mesh, material, build);
     }
 
     // 已解码的同材质静态网格只合并提交，原三角面、索引、颜色和两套 UV 保持不变。
     // 检查相邻格子，避免格线把近邻拆成两次绘制。包围盒仍限制可见性和索引宽度。
     #[cfg(target_arch = "wasm32")]
-    fn insert_nearby(&mut self, mesh: Mesh, material: &Handle<M>) {
+    fn insert_nearby(&mut self, mesh: Mesh, material: &Handle<M>, build: Option<BuildMesh>) {
         let bounds = mesh.get_aabb();
         if let Some(bounds) = bounds.filter(|bounds| (bounds.half_extents * 2.).max_element() <= 80.) {
             let cell = (Vec2::new(bounds.center.x, bounds.center.z) / 48.).floor().as_ivec2();
@@ -561,7 +661,7 @@ impl<M: Material> StaticBatches<M> {
                         let min = previous.min().min(bounds.min());
                         let max = previous.max().max(bounds.max());
                         let size = max - min;
-                        if size.max_element() > 80. || batch.count_vertices() + mesh.count_vertices() > u16::MAX as usize {
+                        if size.max_element() > 80. || batch.vertices() + mesh.count_vertices() > u16::MAX as usize {
                             continue;
                         }
                         let score = size.length_squared();
@@ -573,17 +673,17 @@ impl<M: Material> StaticBatches<M> {
             }
             if let Some((index, bounds, _)) = best {
                 let (batch, _, extent) = &mut self.pending[index];
-                batch.merge(&mesh).expect("同布局的静态地物网格合并失败");
+                batch.merge(mesh, build);
                 *extent = Some(bounds);
                 self.merged += 1;
                 return;
             }
             self.nearby.entry((material.id(), cell)).or_default().push(self.pending.len());
         }
-        self.pending.push((mesh, material.clone(), bounds));
+        self.pending.push((Geometry::new(mesh, build.filter(|_| bounds.is_some())), material.clone(), bounds));
     }
 
-    fn insert_in_cell(&mut self, mesh: Mesh, material: &Handle<M>, cell_width: f32, max_span: f32) {
+    fn insert_in_cell(&mut self, mesh: Mesh, material: &Handle<M>, cell_width: f32, max_span: f32, build: Option<BuildMesh>) {
         let bounds = mesh.get_aabb();
         if let Some(bounds) = bounds.filter(|b| (b.half_extents * 2.).max_element() <= max_span) {
             let cell = (Vec2::new(bounds.center.x, bounds.center.z) / cell_width).floor().as_ivec2();
@@ -594,8 +694,8 @@ impl<M: Material> StaticBatches<M> {
                 let min = old.min().min(bounds.min());
                 let max = old.max().max(bounds.max());
                 // 限制合批后的裁剪盒和索引宽度。合并的是已解码网格，法线、UV、颜色和绕序均沿用原值。
-                if (max - min).max_element() <= max_span && batch.count_vertices() + mesh.count_vertices() <= u16::MAX as usize {
-                    batch.merge(&mesh).expect("同布局的静态地物网格合并失败");
+                if (max - min).max_element() <= max_span && batch.vertices() + mesh.count_vertices() <= u16::MAX as usize {
+                    batch.merge(mesh, build);
                     *extent = Some(Aabb::from_min_max(min.into(), max.into()));
                     self.merged += 1;
                     return;
@@ -603,12 +703,12 @@ impl<M: Material> StaticBatches<M> {
             }
             self.cells.insert(key, self.pending.len());
         }
-        self.pending.push((mesh, material.clone(), bounds));
+        self.pending.push((Geometry::new(mesh, build.filter(|_| bounds.is_some())), material.clone(), bounds));
     }
 
     fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>) {
-        for (mesh, material, _) in self.pending {
-            commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
+        for (mesh, material, bounds) in self.pending {
+            mesh.spawn(commands, meshes, material, bounds);
         }
     }
 }
@@ -658,19 +758,40 @@ pub fn spawn_grass(
             foliage.add(material)
         });
         let stems = (0..patch.count).map(|_| std::array::from_fn(|_| floats.next().unwrap()));
-        let mesh = grass::mesh(stems, min, size, shape, &elevation);
+        let (mesh, rebuild) = if sources.partitioned() {
+            // 仅存原始草根与贴坡采样，重建沿用原簇朝向、叶片、颜色、风动参数和合批次序。
+            let seeds: Vec<_> = stems.collect();
+            let heights = std::cell::RefCell::new(Vec::with_capacity(seeds.len() * 4));
+            let mesh = grass::mesh(seeds.iter().copied(), min, size, shape, |p| {
+                let y = elevation(p);
+                heights.borrow_mut().push(y);
+                y
+            });
+            let heights = heights.into_inner();
+            let build = move || {
+                let index = std::cell::Cell::new(0);
+                grass::mesh(seeds.iter().copied(), min, size, shape, |_| {
+                    let i = index.get();
+                    index.set(i + 1);
+                    heights[i]
+                })
+            };
+            (mesh, Some(Box::new(build) as BuildMesh))
+        } else {
+            (grass::mesh(stems, min, size, shape, &elevation), None)
+        };
         if patch.billboard {
-            commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), range.clone(), NotShadowCaster));
+            spawn_batch(commands, meshes, mesh, mat.clone(), rebuild).insert((range.clone(), NotShadowCaster));
         } else {
             // 小簇共用一次提交。空间范围比地物窄，保留草的细粒度剔除与切档。
-            merged.insert_in_cell(mesh, mat, 36., 36.);
+            merged.insert_in_cell(mesh, mat, 36., 36., rebuild);
         }
     }
     if merged.merged > 0 {
         info!("草簇合批 {} → {} 批", merged.pending.len() + merged.merged, merged.pending.len());
     }
-    for (mesh, mat, _) in merged.pending {
-        commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat), range.clone()));
+    for (mesh, mat, bounds) in merged.pending {
+        mesh.spawn(commands, meshes, mat, bounds).insert(range.clone());
     }
 }
 
@@ -694,11 +815,14 @@ mod tests {
 
     #[derive(Default)]
     struct Counting {
+        partitioned: bool,
         textures: Vec<(Stage, u32, Option<u32>)>,
         masks: Vec<(Stage, u32)>,
     }
 
     impl Sources for Counting {
+        fn partitioned(&self) -> bool { self.partitioned }
+
         fn texture(&mut self, stage: Stage, texture: u32, cutoff: Option<f32>) -> Handle<Image> {
             self.textures.push((stage, texture, cutoff.map(f32::to_bits)));
             Handle::default()
@@ -814,13 +938,13 @@ mod tests {
         let original_vertices = original.count_vertices();
         let index_count = original.indices().unwrap().len();
         let mut batches = StaticBatches::default();
-        batches.insert(original, &first);
-        batches.insert(adjacent, &first);
-        batches.insert(make_mesh(8.), &other);
-        batches.insert(make_mesh(72.), &first);
+        batches.insert(original, &first, None);
+        batches.insert(adjacent, &first, None);
+        batches.insert(make_mesh(8.), &other, None);
+        batches.insert(make_mesh(72.), &first, None);
         assert_eq!(batches.pending.len(), 3);
         assert_eq!(batches.merged, 1);
-        let (combined, _, _) = &batches.pending[0];
+        let (Geometry::Ready(combined), _, _) = &batches.pending[0] else { panic!("测试网格未装配") };
         assert_eq!(combined.count_vertices(), original_vertices * 2);
         let original = make_mesh(0.);
         let adjacent = make_mesh(8.);
@@ -882,5 +1006,58 @@ mod tests {
         // 面向相机的草丛不投射阴影。
         let mut casters = world.query::<&NotShadowCaster>();
         assert_eq!(casters.iter(&world).count(), 1);
+    }
+
+    #[test]
+    fn partitioned_grass_preserves_slope_wind_and_billboards() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut foliage = Assets::<Grass>::default();
+        let mut sources = Counting { partitioned: true, ..default() };
+        let patches = [false, false, true].map(|billboard| GrassPatch { texture: 7, count: 1, billboard });
+        let seeds = [4_f32, 6., 7.].map(|x| [x, 1., -2., 0.4, -0.3, 1.2, 0.95, 0.97, 1.1]);
+        let raw: Vec<_> = seeds.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+        let slope = |p: Vec3| p.x * 0.15 - p.z * 0.1;
+        let size = Vec2::splat(100.);
+        spawn_grass(&mut world.commands(), &mut meshes, &mut foliage, &patches, &raw, Vec2::ZERO, size,
+            [1.; 3], 115., 0.38, default(), |b| if b.billboard { Shape::Billboard } else { Shape::Tuft },
+            |_| Coverage::None, &mut sources, slope);
+        world.flush();
+        assert!(meshes.is_empty());
+        let mut blocks = world.query::<(&LandscapeChunk, Has<NotShadowCaster>)>();
+        assert_eq!(blocks.iter(&world).count(), 2);
+        for (block, billboard) in blocks.iter(&world) {
+            let (rows, shape) = if billboard { (&seeds[2..], Shape::Billboard) } else { (&seeds[..2], Shape::Tuft) };
+            let original = grass::mesh(rows.iter().copied(), Vec2::ZERO, size, shape, slope);
+            for _ in 0..2 {
+                let mesh = block.rebuild();
+                for (attr, values) in original.attributes() {
+                    assert_eq!(mesh.attribute(attr.id).unwrap().get_bytes(), values.get_bytes());
+                }
+                assert!(mesh.indices().unwrap().iter().eq(original.indices().unwrap().iter()));
+            }
+        }
+    }
+
+    #[test]
+    fn partitioned_static_props_merge_but_moving_gates_keep_meshes() {
+        let mut world = World::new();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<Surface>::default();
+        let mut foliage = Assets::<Grass>::default();
+        let mut sources = Counting { partitioned: true, ..default() };
+        let batches = [None, None, Some(9)].map(|moving_gate|
+            (Batch { moving_gate, ..batch(7, Mode::Opaque) }, Look::default()));
+        let bytes = batch_bytes().repeat(3);
+        spawn_props_with_batching(&mut world.commands(), &mut meshes, &mut materials, &mut foliage,
+            Props { name: "机关", batches: &batches, bytes: &bytes, light: default(), micro: default() }, &mut sources, true);
+        world.flush();
+        assert_eq!(meshes.len(), 1);
+        assert_eq!(world.query_filtered::<&MovingGate, With<Mesh3d>>().single(&world).unwrap().0, 9);
+        let chunk = world.query::<&LandscapeChunk>().single(&world).unwrap();
+        let mesh = chunk.rebuild();
+        assert_eq!(mesh.count_vertices(), 6);
+        assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_COLOR), Some(bevy::mesh::VertexAttributeValues::Unorm8x4(_))));
+        assert_eq!(mesh.indices().unwrap().iter().collect::<Vec<_>>(), [0, 2, 1, 3, 5, 4]);
     }
 }

@@ -3,12 +3,46 @@ use std::{cell::RefCell, cmp::Reverse, collections::BinaryHeap};
 
 type Point = [f32; 2];
 
-// 复用搜索内存。每次只清理本次入堆的格子，线程之间不共享路径或地图状态。
+// 每步耗费 10 或 14，除以二后最长不重复路径也只需 29 位（8192² × 7）。
+// 低三位记回退方向。按实际触及的页分配，搜索结束仅复用最多 256 KiB 的页。
+const PAGE: usize = 256;
 #[derive(Default)]
 struct Search {
-    nodes: Vec<(u32, u32)>,
-    touched: Vec<u32>,
+    pages: Vec<Option<Box<[u32; PAGE]>>>,
+    used: Vec<usize>,
+    spare: Vec<Box<[u32; PAGE]>>,
     queue: Frontier,
+}
+
+impl Search {
+    #[inline]
+    fn node(&self, i: usize) -> u32 {
+        self.pages[i / PAGE].as_ref().map_or(u32::MAX, |page| page[i % PAGE])
+    }
+
+    #[inline]
+    fn set(&mut self, i: usize, cost: usize, dir: usize) {
+        let index = i / PAGE;
+        let page = self.pages[index].get_or_insert_with(|| {
+            self.used.push(index);
+            self.spare.pop().unwrap_or_else(|| Box::new([u32::MAX; PAGE]))
+        });
+        page[i % PAGE] = ((cost as u32 / 2) << 3) | dir as u32;
+    }
+
+    fn release(&mut self) {
+        for index in self.used.drain(..) {
+            let mut page = self.pages[index].take().unwrap();
+            if self.spare.len() < 256 {
+                page.fill(u32::MAX);
+                self.spare.push(page);
+            }
+        }
+        for bucket in &mut self.queue.buckets {
+            bucket.clear();
+            if bucket.capacity() > 4096 { *bucket = BinaryHeap::new(); }
+        }
+    }
 }
 
 // 八方向距离满足三角不等式。每扩展一条代价为 10 或 14 的边，
@@ -239,29 +273,28 @@ impl<'a> Grid<'a> {
         if range == 0. && !self.open(goal) {
             return vec![];
         }
-        SEARCH.with_borrow_mut(|search| self.search(a, b, start, goal, range, corner_clearance, search))
+        SEARCH.with_borrow_mut(|search| {
+            let path = self.search(a, b, start, goal, range, corner_clearance, search);
+            search.release();
+            path
+        })
     }
 
     fn search(&self, a: Point, b: Point, start: usize, goal: usize, range: f32, corner_clearance: f64, search: &mut Search) -> Vec<Point> {
-        let Search { nodes, touched, queue } = search;
-        for i in touched.drain(..) {
-            nodes[i as usize].0 = u32::MAX;
-        }
-        if nodes.len() < self.cells.len() {
-            nodes.resize(self.cells.len(), (u32::MAX, 0));
-        }
+        search.pages.resize_with(self.cells.len().div_ceil(PAGE), || None);
+        let stride = self.stride as isize;
+        let offsets = [-stride - 1, -stride, -stride + 1, -1, 1, stride - 1, stride, stride + 1];
         let h = |i: usize| {
             let x = (i / self.stride).abs_diff(goal / self.stride);
             let z = (i % self.stride).abs_diff(goal % self.stride);
             10 * x.max(z) + 4 * x.min(z)
         };
-        nodes[start] = (0, start as u32);
-        touched.push(start as u32);
+        search.set(start, 0, 0);
         let distance = h(start);
-        queue.reset(distance);
-        queue.push(distance, distance, start);
-        while let Some((cost, i)) = queue.pop() {
-            if nodes[i].0 as usize != cost {
+        search.queue.reset(distance);
+        search.queue.push(distance, distance, start);
+        while let Some((cost, i)) = search.queue.pop() {
+            if (search.node(i) >> 3) as usize != cost / 2 {
                 continue;
             }
             let p = self.center(i);
@@ -273,7 +306,7 @@ impl<'a> Grid<'a> {
                 let mut j = i;
                 let mut last = line[0];
                 while j != start {
-                    let prev = nodes[j].1 as usize;
+                    let prev = j.wrapping_sub_signed(offsets[(search.node(j) & 7) as usize]);
                     let q = if prev == start { a } else { self.center(prev) };
                     if !self.route_clear(q, last, corner_clearance) {
                         last = self.center(j);
@@ -297,18 +330,16 @@ impl<'a> Grid<'a> {
                     let j = x.wrapping_add_signed(dz);
                     let diagonal = dx != 0 && dz != 0;
                     let g = cost + if diagonal { 14 } else { 10 };
-                    if nodes[j].0 as usize <= g {
+                    if (search.node(j) >> 3) as usize <= g / 2 {
                         continue;
                     }
                     if !(if diagonal { self.diagonal(i, x, z, j) } else { self.edge(i, j) }) {
                         continue;
                     }
-                    if nodes[j].0 == u32::MAX {
-                        touched.push(j as u32);
-                    }
-                    nodes[j] = (g as u32, i as u32);
+                    let dir = if dx < 0 { dz + 1 } else if dx > 0 { dz + 6 } else if dz < 0 { 3 } else { 4 };
+                    search.set(j, g, dir as usize);
                     let distance = h(j);
-                    queue.push(g + distance, distance, j);
+                    search.queue.push(g + distance, distance, j);
                 }
             }
         }

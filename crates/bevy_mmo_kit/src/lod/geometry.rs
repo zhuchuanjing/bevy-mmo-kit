@@ -64,6 +64,8 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
                 Values::Float32x2(v) => gather!(v, Float32x2),
                 Values::Float32x3(v) => gather!(v, Float32x3),
                 Values::Float32x4(v) => gather!(v, Float32x4),
+                Values::Unorm8x4(v) => gather!(v, Unorm8x4),
+                Values::Uint8x4(v) => gather!(v, Uint8x4),
                 Values::Uint16x4(v) => gather!(v, Uint16x4),
                 _ => return None,
             };

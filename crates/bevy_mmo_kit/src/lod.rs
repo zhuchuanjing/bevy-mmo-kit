@@ -1,5 +1,6 @@
 //! 主相机驱动的网格、投影和远处角色姿态分档。镜面反射沿用主视图网格。
 mod geometry;
+mod residency;
 
 use crate::{
     environment::SceneSun,
@@ -37,6 +38,8 @@ pub struct ActorMesh;
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(PostUpdate, residency::update.before(prepare).before(TransformSystems::Propagate)
+            .before(AssetEventSystems).run_if(any_with_component::<crate::scene::LandscapeChunk>));
         #[cfg(not(target_arch = "wasm32"))]
         if std::env::var("BEVY_MMO_LOD").as_deref() == Ok("0") {
             return;
