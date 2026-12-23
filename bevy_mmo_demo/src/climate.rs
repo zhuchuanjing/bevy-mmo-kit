@@ -232,7 +232,15 @@ pub fn update(mut forecast: ResMut<Forecast>, keys: Res<ButtonInput<KeyCode>>, m
     frame.0 = forecast.state.sample();
 }
 
+pub fn zone(time: Res<Time>, tour: Res<crate::tour::Tour>, mut fog: ResMut<bevy_mmo_kit::area_fog::AreaFog>, mut baseline: ResMut<bevy_mmo_kit::environment::FogBaseline>) {
+    let position = if tour.on_road { tour.position.xz() * vec2(1., -1.) } else { crate::route::HOME[tour.runner] };
+    if let Some(value) = fog.tick(position / 900., time.delta_secs()) {
+        baseline.0 = value;
+    }
+}
+
 pub fn ground(
+    tour: Res<crate::tour::Tour>,
     frame: Res<EnvironmentFrame>,
     mask: Res<SnowMask>,
     mut land: ResMut<Assets<TerrainMaterial>>,
@@ -241,6 +249,8 @@ pub fn ground(
     mut grass: ResMut<Assets<Grass>>,
     mut previous: Local<Vec3>,
 ) {
+    let feet = if tour.on_road { tour.position } else { Vec3::splat(-1e6) };
+    scene::player_shadow(&mut land, &Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(tour.yaw)));
     let weather = frame.ground_material();
     if weather.xyz() == *previous {
         return;

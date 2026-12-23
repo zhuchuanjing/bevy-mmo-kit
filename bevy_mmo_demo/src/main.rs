@@ -1,6 +1,7 @@
 //! 卧龙村离线演示。世界环境按十倍速运行，人物动作、镜头和物理帧保持实时。
 mod cast;
 mod climate;
+mod hud;
 mod river;
 mod route;
 mod sound;
@@ -48,41 +49,43 @@ fn main() {
             .add_systems(PostUpdate, bevy_mmo_kit::capture::bind_capture_target.before(bevy::camera::CameraUpdateSystems));
     }
     app.add_plugins(plugins)
-    .add_plugins((
-        EngineShaders,
-        bevy_mmo_kit::lod::LodPlugin,
-        WaterPlugin,
-        post::PostPlugin,
-        MaterialPlugin::<TerrainMaterial>::default(),
-        MaterialPlugin::<ExtendedTerrain>::default(),
-        MaterialPlugin::<Grass>::default(),
-        MaterialPlugin::<Surface>::default(),
-        MaterialPlugin::<EnvironmentSky>::default(),
-        MaterialPlugin::<EnvironmentRain>::default(),
-    ))
-    .insert_resource(post::Quality::default())
-    .insert_resource(AssetRoot(root))
-    .insert_resource(climate::Forecast::new(seed))
-    .insert_resource(FogBaseline([0.66, 0.76, 0.83, 32., 195.]))
-    .init_resource::<EnvironmentFrame>()
-    .init_resource::<tour::Tour>()
-    .init_resource::<cast::Stride>()
-    .init_resource::<sound::Settings>()
-    .add_systems(Last, (sound::weather, sound::music, sound::balance).chain())
-    .add_systems(Startup, (village::load, setup, village::spawn, cast::spawn, river::prepare, tour::caption).chain())
-    .add_systems(
-        Update,
-        (
-            cast::animate.after(tour::move_camera),
-            cast::vegetation.after(cast::animate).after(climate::ground),
-            climate::update,
-            climate::ground.after(climate::update),
-            (post::sync, tour::move_camera.after(climate::update), post::focus, river::update).chain(),
-            environment::render.after(climate::update).after(tour::move_camera),
-            environment::apply_fog.after(climate::update),
-            tour::status.after(climate::update),
-        ),
-    );
+        .add_plugins((
+            EngineShaders,
+            bevy_mmo_kit::original_astc::OriginalAstc,
+            bevy_mmo_kit::lod::LodPlugin,
+            WaterPlugin,
+            post::PostPlugin,
+            MaterialPlugin::<TerrainMaterial>::default(),
+            MaterialPlugin::<ExtendedTerrain>::default(),
+            MaterialPlugin::<Grass>::default(),
+            MaterialPlugin::<Surface>::default(),
+            MaterialPlugin::<EnvironmentSky>::default(),
+            MaterialPlugin::<EnvironmentRain>::default(),
+        ))
+        .insert_resource(post::Quality::default())
+        .insert_resource(AssetRoot(root))
+        .insert_resource(climate::Forecast::new(seed))
+        .init_resource::<EnvironmentFrame>()
+        .init_resource::<tour::Tour>()
+        .init_resource::<cast::Stride>()
+        .init_resource::<sound::Settings>()
+        .add_systems(Last, (sound::weather, sound::music, sound::balance).chain())
+        .add_systems(Startup, (village::load, setup, village::spawn, cast::spawn, river::prepare, hud::setup, tour::caption).chain())
+        .add_systems(PostUpdate, bevy_mmo_kit::scene::bind_weather_roof.before(bevy::asset::AssetEventSystems))
+        .add_systems(
+            Update,
+            (
+                cast::animate.after(tour::move_camera),
+                cast::vegetation.after(cast::animate).after(climate::ground),
+                climate::update,
+                climate::ground.after(tour::move_camera),
+                (post::sync, tour::move_camera.after(climate::update), post::focus, river::update).chain(),
+                environment::render.after(climate::update).after(tour::move_camera),
+                (climate::zone, environment::apply_fog).chain().after(tour::move_camera),
+                tour::status.after(climate::update),
+                hud::update.after(tour::move_camera),
+            ),
+        );
     post_fog::optimize_shader(&app, false);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -109,6 +112,10 @@ fn main() {
 }
 
 fn setup(mut commands: Commands, village: Res<Village>) {
+    let initial = bevy_mmo_kit::sky_fog::SceneFog::read(&village.read("camera.bin")).expect("缺少卧龙村场景雾").baseline();
+    let zones = serde_json::from_slice(&village.read("area-fog.json")).expect("卧龙村区域雾表损坏");
+    commands.insert_resource(FogBaseline(initial));
+    commands.insert_resource(bevy_mmo_kit::area_fog::AreaFog::new(village.read("audio/1.bin"), zones, initial).expect("卧龙村分区图损坏"));
     let sun = commands
         .spawn((
             SceneSun,

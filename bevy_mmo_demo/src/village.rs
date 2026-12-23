@@ -6,6 +6,7 @@ use bevy::{
 use bevy_mmo_kit::{
     grass::{self, Grass},
     micro,
+    roof::RoofBuilder,
     scene::{self, Coverage, Mode, Stage, TerrainMaterial},
     scene_pack,
     surface::Surface,
@@ -90,9 +91,16 @@ pub fn model_texture(server: &AssetServer, file: String, srgb: bool) -> Handle<I
         .load(file)
 }
 
-struct Textures<'a>(&'a Village, &'a mut Assets<Image>);
+struct Textures<'a>(&'a Village, &'a mut Assets<Image>, RoofBuilder);
 
 impl scene::Sources for Textures<'_> {
+    fn static_mesh(&mut self, batch: &scene::Batch, mesh: &Mesh) {
+        // 与经典版卧龙村同一批屋顶。合批和切换 LOD 前按原始三角形建立半米格。
+        if matches!(batch.texture, 641 | 647 | 667 | 708 | 714 | 716 | 719 | 721 | 725 | 753 | 769 | 770 | 790 | 791 | 801 | 802 | 814 | 826 | 835 | 840 | 848 | 858 | 874 | 880) {
+            self.2.add_mesh(mesh);
+        }
+    }
+
     fn texture(&mut self, stage: Stage, id: u32, _: Option<f32>) -> Handle<Image> {
         let name = match stage {
             Stage::Prop => id.to_string(),
@@ -188,14 +196,15 @@ pub fn spawn(
     });
     scene::spawn_terrain(&mut commands, &mut meshes, &mut land, material, &village.heights, GRID, Vec2::ZERO, SIZE);
     let batches: Vec<_> = map.batches.into_iter().map(classify).collect();
-    let mut textures = Textures(&village, &mut images);
-    scene::spawn_props(
+    let mut textures = Textures(&village, &mut images, RoofBuilder::new(Vec2::new(0., -SIZE.y), SIZE, 0.5));
+    scene::spawn_props_with_batching(
         &mut commands,
         &mut meshes,
         &mut surfaces,
         &mut grass,
         scene::Props { name: "wolong", batches: &batches, bytes: &village.read("scenery.bin"), light: linear(&server, "prop_light.png"), micro },
         &mut textures,
+        !cfg!(target_os = "macos"),
     );
     let patches: Vec<_> = meadow.batches.into_iter().map(|p| scene::GrassPatch { texture: p.texture, count: p.count, billboard: p.mode == Some(0) }).collect();
     scene::spawn_grass(
@@ -219,6 +228,9 @@ pub fn spawn(
         &mut textures,
         |p| village.height(p.x, p.z),
     );
+    let roof = textures.2.finish(&mut images);
+    assert!(roof.image.is_some(), "卧龙村缺少屋顶遮挡");
+    commands.insert_resource(roof);
     info!("地物 {} 批，草木 {} 簇", batches.len(), patches.iter().map(|p| p.count).sum::<usize>());
 }
 

@@ -39,8 +39,11 @@ pub fn spawn(
     mut surfaces: ResMut<Assets<Surface>>,
     mut poses: ResMut<Assets<SkinnedMeshInverseBindposes>>,
 ) {
+    use crate::route::{HOME, HOME_YAW};
     for (index, (file, x, z, angle, size)) in
-        [("man.msgpack", 527.65, -77., -2.78, 1.), ("woman.msgpack", 529., -76.8, 2.94, 1.), ("pony.msgpack", 530.55, -77.4, 2.05, 0.73)].into_iter().enumerate()
+        [("man.msgpack", HOME[0].x, -HOME[0].y, HOME_YAW[0], 1.), ("woman.msgpack", HOME[1].x, -HOME[1].y, HOME_YAW[1], 1.), ("pony.msgpack", 530.55, -77.4, 2.05, 0.73)]
+            .into_iter()
+            .enumerate()
     {
         let actor: Actor = rmp_serde::from_slice(&village.read(file)).unwrap();
         actor.idle.validate(&actor.nodes).unwrap();
