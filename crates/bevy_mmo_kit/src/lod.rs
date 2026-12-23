@@ -386,23 +386,31 @@ fn update_actor_bounds(
     meshes: Res<Assets<Mesh>>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     joints: Query<&GlobalTransform>,
-    mut actors: Query<(&Detail, &SkinnedMesh, &GlobalTransform, &mut Aabb), With<LodActorBounds>>,
+    changed_joints: Query<(), Changed<GlobalTransform>>,
+    mut actors: Query<(&Detail, Ref<LodActorBounds>, Ref<SkinnedMesh>, Ref<GlobalTransform>, &mut Aabb)>,
 ) {
-    actors.par_iter_mut().for_each(|(detail, skin, transform, mut bounds)| {
+    let assets_changed = meshes.is_changed() || inverse_bindposes.is_changed();
+    actors.par_iter_mut().for_each(|(detail, marker, skin, transform, mut bounds)| {
+        // 无新姿态、移动或蒙皮数据时，原来的精确边界仍然成立。
+        if !assets_changed && !marker.is_added() && !skin.is_changed() && !transform.is_changed()
+            && !skin.joints.iter().any(|joint| changed_joints.contains(*joint)) {
+            return;
+        }
         let Some(mesh) = meshes.get(&detail.levels.mesh[0]) else { return; };
         let Some(poses) = inverse_bindposes.get(&skin.inverse_bindposes) else { return; };
-        if let Ok(current) = entity_aabb_from_skinned_mesh_bounds(&joints, mesh, skin, poses, Some(transform)) {
+        if let Ok(current) = entity_aabb_from_skinned_mesh_bounds(&joints, mesh, &skin, poses, Some(&transform)) {
             bounds.set_if_neq(current.into());
         }
     });
 }
 
 fn copy_shadow_bounds(
-    actors: Query<&Aabb, With<Detail>>,
-    mut shadows: Query<(&ChildOf, &mut Aabb), (With<LodActorShadow>, Without<Detail>)>,
+    actors: Query<Ref<Aabb>, With<Detail>>,
+    mut shadows: Query<(Ref<ChildOf>, &mut Aabb), (With<LodActorShadow>, Without<Detail>)>,
 ) {
     for (parent, mut bounds) in &mut shadows {
-        if let Ok(source) = actors.get(parent.parent()) {
+        if let Ok(source) = actors.get(parent.parent())
+            && (source.is_changed() || bounds.is_added() || parent.is_changed()) {
             bounds.set_if_neq(*source);
         }
     }
@@ -611,6 +619,15 @@ mod tests {
         for entity in [actor, shadow] {
             let bounds = app.world().get::<Aabb>(entity).unwrap();
             assert_eq!(bounds.center.x, 4.5);
+            assert_eq!(bounds.half_extents.x, 0.5);
+        }
+        app.update();
+        *app.world_mut().get_mut::<GlobalTransform>(joint).unwrap() =
+            GlobalTransform::from_translation(Vec3::X * 7.);
+        app.update();
+        for entity in [actor, shadow] {
+            let bounds = app.world().get::<Aabb>(entity).unwrap();
+            assert_eq!(bounds.center.x, 7.5);
             assert_eq!(bounds.half_extents.x, 0.5);
         }
     }

@@ -50,20 +50,49 @@ pub struct Clip {
     pub tracks: Vec<Track>,
 }
 pub fn keys<const N: usize>(v: &[[f32; N]], t: f32) -> Option<([f32; N], [f32; N], f32)> {
-    if v.is_empty() {
-        return None;
+    let first = *v.first()?;
+    if v.len() == 1 || t.is_nan() || t < first[0] {
+        return Some((first, first, 0.));
     }
-    let i = v.partition_point(|k| k[0] <= t);
+    let last = v[v.len() - 1];
+    if t >= last[0] {
+        return Some((last, last, 0.));
+    }
+    // 定频导出的轨道常用同一采样步长。验证真实时间边界后直接取两帧，对删帧或非等距轨道仍精确查找。
+    let i = match v.len() {
+        2 => 1,
+        3 => if v[1][0] <= t { 2 } else { 1 },
+        4..=7 => v.partition_point(|k| k[0] <= t),
+        _ => {
+            let guess = ((t - first[0]) / (last[0] - first[0]) * (v.len() - 1) as f32) as usize;
+            let index = guess.min(v.len() - 2);
+            if v[index][0] <= t && t < v[index + 1][0] {
+                index + 1
+            } else {
+                v.partition_point(|k| k[0] <= t)
+            }
+        }
+    };
     let a = v[i.saturating_sub(1)];
     let b = v[i.min(v.len() - 1)];
     Some((a, b, if b[0] > a[0] { (t - a[0]) / (b[0] - a[0]) } else { 0. }))
 }
 fn vector(v: &[[f32; 4]], t: f32, rest: Vec3) -> Vec3 {
-    keys(v, t).map_or(rest, |(a, b, u)| Vec3::from_slice(&a[1..]).lerp(Vec3::from_slice(&b[1..]), u))
+    keys(v, t).map_or(rest, |(a, b, u)| {
+        let first = Vec3::from_slice(&a[1..]);
+        if u == 0. || a[1..] == b[1..] { first } else { first.lerp(Vec3::from_slice(&b[1..]), u) }
+    })
 }
 impl Track {
     pub fn pose(&self, t: f32, rest: &Bone) -> Transform {
-        let q = keys(&self.q, t).map_or(rest.q, |(a, b, u)| Quat::from_slice(&a[1..]).normalize().slerp(Quat::from_slice(&b[1..]).normalize(), u));
+        let q = keys(&self.q, t).map_or(rest.q, |(a, b, u)| {
+            let first = Quat::from_slice(&a[1..]).normalize();
+            if u == 0. || a[1..] == b[1..] {
+                first
+            } else {
+                first.slerp(Quat::from_slice(&b[1..]).normalize(), u)
+            }
+        });
         Transform { translation: vector(&self.t, t, rest.t), rotation: q.normalize(), scale: vector(&self.s, t, rest.s) }
     }
 }
@@ -174,6 +203,31 @@ mod tests {
         assert!(pose.rotation.abs_diff_eq(Quat::IDENTITY, 1e-6));
         clip.tracks[0].t.reverse();
         assert!(clip.validate(&[bone]).is_err());
+    }
+
+    #[test]
+    fn sampling_endpoints_keeps_single_and_duplicate_keys() {
+        let values = [[0., 1.], [0., 2.], [1., 3.]];
+        assert_eq!(keys(&values, -1.), Some((values[0], values[0], 0.)));
+        assert_eq!(keys(&values, 0.), Some((values[1], values[2], 0.)));
+        assert_eq!(keys(&values, 1.), Some((values[2], values[2], 0.)));
+        assert_eq!(keys(&values[..1], 8.), Some((values[0], values[0], 0.)));
+    }
+
+    #[test]
+    fn estimated_key_matches_search_on_nonuniform_tracks() {
+        let times = [0., 0.01, 0.01, 0.05, 0.09, 0.21, 0.30, 0.31, 0.49, 0.51, 0.82, 1.];
+        let values = times.map(|t| [t, t * 2.]);
+        for len in 1..=values.len() {
+            let track = &values[..len];
+            for t in (-25..=125).map(|i| i as f32 * 0.01).chain(times) {
+                let i = track.partition_point(|k| k[0] <= t);
+                let a = track[i.saturating_sub(1)];
+                let b = track[i.min(len - 1)];
+                let weight = if b[0] > a[0] { (t - a[0]) / (b[0] - a[0]) } else { 0. };
+                assert_eq!(keys(track, t), Some((a, b, weight)), "{len} 帧，时刻 {t}");
+            }
+        }
     }
 
     #[test]
