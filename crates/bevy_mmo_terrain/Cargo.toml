@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_terrain"
-version = "0.1.16"
+version = "0.1.20"
 edition = "2024"
 description = "Height fields, layered terrain, scenery batching, grass, scene assembly."
 license = "MIT OR Apache-2.0"
@@ -14,7 +14,7 @@ categories = ["game-development", "rendering::data-formats"]
 ground-weather = ["dep:bevy_mmo_environment"]
 
 [dependencies]
-bevy_mmo_environment = { version = "0.1.5", path = "../bevy_mmo_environment", optional = true }
+bevy_mmo_environment = { version = "0.1.6", path = "../bevy_mmo_environment", optional = true }
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_shader", "bevy_camera", "bevy_light", "bevy_mesh", "picking", "ktx2", "png", "zstd_rust"] }
 bevy_mmo_core = { version = "0.1.0", path = "../bevy_mmo_core" }
 serde = { version = "1", features = ["derive"] }

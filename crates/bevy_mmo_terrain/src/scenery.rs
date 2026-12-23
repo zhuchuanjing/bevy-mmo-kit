@@ -1,4 +1,5 @@
 //! 场景合批中的顶点已经是世界坐标。每批带一段批头，紧跟本批局部索引。
+pub(crate) mod packed;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},

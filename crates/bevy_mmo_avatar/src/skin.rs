@@ -50,20 +50,49 @@ pub struct Clip {
     pub tracks: Vec<Track>,
 }
 pub fn keys<const N: usize>(v: &[[f32; N]], t: f32) -> Option<([f32; N], [f32; N], f32)> {
-    if v.is_empty() {
-        return None;
+    let first = *v.first()?;
+    if v.len() == 1 || t.is_nan() || t < first[0] {
+        return Some((first, first, 0.));
     }
-    let i = v.partition_point(|k| k[0] <= t);
+    let last = v[v.len() - 1];
+    if t >= last[0] {
+        return Some((last, last, 0.));
+    }
+    // 定频导出的轨道常用同一采样步长。验证真实时间边界后直接取两帧，对删帧或非等距轨道仍精确查找。
+    let i = match v.len() {
+        2 => 1,
+        3 => if v[1][0] <= t { 2 } else { 1 },
+        4..=7 => v.partition_point(|k| k[0] <= t),
+        _ => {
+            let guess = ((t - first[0]) / (last[0] - first[0]) * (v.len() - 1) as f32) as usize;
+            let index = guess.min(v.len() - 2);
+            if v[index][0] <= t && t < v[index + 1][0] {
+                index + 1
+            } else {
+                v.partition_point(|k| k[0] <= t)
+            }
+        }
+    };
     let a = v[i.saturating_sub(1)];
     let b = v[i.min(v.len() - 1)];
     Some((a, b, if b[0] > a[0] { (t - a[0]) / (b[0] - a[0]) } else { 0. }))
 }
 fn vector(v: &[[f32; 4]], t: f32, rest: Vec3) -> Vec3 {
-    keys(v, t).map_or(rest, |(a, b, u)| Vec3::from_slice(&a[1..]).lerp(Vec3::from_slice(&b[1..]), u))
+    keys(v, t).map_or(rest, |(a, b, u)| {
+        let first = Vec3::from_slice(&a[1..]);
+        if u == 0. || a[1..] == b[1..] { first } else { first.lerp(Vec3::from_slice(&b[1..]), u) }
+    })
 }
 impl Track {
     pub fn pose(&self, t: f32, rest: &Bone) -> Transform {
-        let q = keys(&self.q, t).map_or(rest.q, |(a, b, u)| Quat::from_slice(&a[1..]).normalize().slerp(Quat::from_slice(&b[1..]).normalize(), u));
+        let q = keys(&self.q, t).map_or(rest.q, |(a, b, u)| {
+            let first = Quat::from_slice(&a[1..]).normalize();
+            if u == 0. || a[1..] == b[1..] {
+                first
+            } else {
+                first.slerp(Quat::from_slice(&b[1..]).normalize(), u)
+            }
+        });
         Transform { translation: vector(&self.t, t, rest.t), rotation: q.normalize(), scale: vector(&self.s, t, rest.s) }
     }
 }
@@ -128,12 +157,28 @@ impl Part {
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.norm)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
             .with_inserted_indices(Indices::U32(self.indices));
+        mesh.compress_indices();
         let inverse = if n == 0 {
             None
         } else {
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, self.weights);
             mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(self.joint_ids));
             mesh = mesh.with_generated_skinned_mesh_bounds().map_err(|e| format!("分件 {} 蒙皮边界无效：{e:?}", self.name))?;
+            // Bevy 的动态边界构造需要原始权重和关节编号，先算完边界再紧凑存放。
+            // 只压缩能逐值还原的属性，不给长武器和面部骨骼引入量化位移。
+            if n <= 256 {
+                let Some(VertexAttributeValues::Uint16x4(ids)) = mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX) else { unreachable!() };
+                let mut attr = Mesh::ATTRIBUTE_JOINT_INDEX;
+                let bytes = VertexAttributeValues::Uint8x4(ids.into_iter().map(|row| row.map(|i| i as u8)).collect());
+                attr.format = (&bytes).into();
+                mesh.insert_attribute(attr, bytes);
+            }
+            if let Some(VertexAttributeValues::Float32x4(weights)) = mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+                && weights.iter().flatten().all(|&w| (w * 255.).round() as u8 as f32 / 255. == w)
+            {
+                mesh.quantize_joint_weights(bevy::mesh::AttributeQuantization::Unorm8)
+                    .map_err(|e| format!("分件 {} 权重压缩失败：{e:?}", self.name))?;
+            }
             Some(poses.add(self.inv.iter().map(Mat4::from_cols_array).collect::<Vec<_>>()))
         };
         Ok(Binding { name: self.name, mesh: meshes.add(mesh), joints: self.joints, inverse, parent: self.parent })
@@ -174,6 +219,59 @@ mod tests {
         assert!(pose.rotation.abs_diff_eq(Quat::IDENTITY, 1e-6));
         clip.tracks[0].t.reverse();
         assert!(clip.validate(&[bone]).is_err());
+    }
+
+    #[test]
+    fn sampling_endpoints_keeps_single_and_duplicate_keys() {
+        let values = [[0., 1.], [0., 2.], [1., 3.]];
+        assert_eq!(keys(&values, -1.), Some((values[0], values[0], 0.)));
+        assert_eq!(keys(&values, 0.), Some((values[1], values[2], 0.)));
+        assert_eq!(keys(&values, 1.), Some((values[2], values[2], 0.)));
+        assert_eq!(keys(&values[..1], 8.), Some((values[0], values[0], 0.)));
+    }
+
+    #[test]
+    fn estimated_key_matches_search_on_nonuniform_tracks() {
+        let times = [0., 0.01, 0.01, 0.05, 0.09, 0.21, 0.30, 0.31, 0.49, 0.51, 0.82, 1.];
+        let values = times.map(|t| [t, t * 2.]);
+        for len in 1..=values.len() {
+            let track = &values[..len];
+            for t in (-25..=125).map(|i| i as f32 * 0.01).chain(times) {
+                let i = track.partition_point(|k| k[0] <= t);
+                let a = track[i.saturating_sub(1)];
+                let b = track[i.min(len - 1)];
+                let weight = if b[0] > a[0] { (t - a[0]) / (b[0] - a[0]) } else { 0. };
+                assert_eq!(keys(track, t), Some((a, b, weight)), "{len} 帧，时刻 {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn compact_equipment_keeps_bind_bounds_and_exact_weights() {
+        for (n, w) in [(256, 1.), (17, 0.5), (257, 0.25)] {
+            let part = Part {
+                name: "披肩".into(), pos: vec![[0.; 3], [1.; 3], [1., 0., 0.]], norm: vec![[0., 1., 0.]; 3],
+                uv: vec![[0.; 2]; 3], indices: vec![0, 1, 2], joints: (0..n).collect(),
+                inv: vec![Mat4::IDENTITY.to_cols_array(); n], weights: vec![[w, 1.-w, 0., 0.]; 3],
+                joint_ids: vec![[(n-1) as u16, 0, 0, 0]; 3], texture: String::new(), spec: None, slot: String::new(),
+                parent: None, orb: false, mask: 0,
+            };
+            let mut meshes = Assets::default();
+            let bind = part.prepare(&mut meshes, &mut Assets::default()).unwrap();
+            let mesh = meshes.get(&bind.mesh).unwrap();
+            assert!(mesh.skinned_mesh_bounds().is_some());
+            assert!(matches!(mesh.indices(), Some(Indices::U16(ids)) if ids == &[0, 1, 2]));
+            match mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).unwrap() {
+                VertexAttributeValues::Uint8x4(ids) => assert_eq!(ids[2][0] as usize, n-1),
+                VertexAttributeValues::Uint16x4(ids) => assert_eq!(ids[2][0], 256),
+                _ => panic!("装备骨骼编号格式错误"),
+            }
+            match mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).unwrap() {
+                VertexAttributeValues::Unorm8x4(weights) => assert_eq!(weights[2][0] as f32 / 255., w),
+                VertexAttributeValues::Float32x4(weights) => assert_eq!(weights[2][0], w),
+                _ => panic!("装备权重格式错误"),
+            }
+        }
     }
 
     #[test]

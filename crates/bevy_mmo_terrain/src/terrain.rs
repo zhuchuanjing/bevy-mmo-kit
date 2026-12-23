@@ -40,15 +40,51 @@ pub fn surface_shader() -> ShaderRef {
 }
 
 pub fn chunks(h: &[f32], grid: [usize; 2], origin: Vec2, size: Vec2) -> impl Iterator<Item = Mesh> + '_ {
+    tiles(h, grid, origin, size).map(move |tile| tile.build(h))
+}
+
+pub(crate) struct Tile {
+    grid: [usize; 2],
+    origin: Vec2,
+    size: Vec2,
+    start: [usize; 2],
+    span: usize,
+    warp: Option<std::sync::Arc<Vec<Vec2>>>,
+}
+
+impl Tile {
+    pub(crate) fn build(&self, h: &[f32]) -> Mesh {
+        chunk(h, self.grid, self.origin, self.size, self.start, self.span, self.warp.as_deref().map(Vec::as_slice))
+    }
+    pub(crate) fn bounds(&self, h: &[f32]) -> bevy::camera::primitives::Aabb {
+        let [nx, nz] = self.grid;
+        let [x, z] = self.start;
+        let end = [(x + self.span).min(nx - 1), (z + self.span).min(nz - 1)];
+        let step = self.size / Vec2::new((nx - 1) as f32, (nz - 1) as f32);
+        let lo = self.origin + step * Vec2::new(x as f32, z as f32);
+        let hi = self.origin + step * Vec2::new(end[0] as f32, end[1] as f32);
+        let mut bottom = f32::INFINITY;
+        let mut top = f32::NEG_INFINITY;
+        for i in x..=end[0] {
+            for &y in &h[i * nz + z..=i * nz + end[1]] {
+                bottom = bottom.min(y);
+                top = top.max(y);
+            }
+        }
+        bevy::camera::primitives::Aabb::from_min_max(Vec3::new(lo.x, bottom, -hi.y), Vec3::new(hi.x, top, -lo.y))
+    }
+}
+
+pub(crate) fn tiles(h: &[f32], grid: [usize; 2], origin: Vec2, size: Vec2) -> impl Iterator<Item = Tile> + use<> {
     let [nx, nz] = grid;
     assert!(nx >= 2 && nz >= 2 && nx.checked_mul(nz) == Some(h.len()), "地形网格 {nx}×{nz} 与 {} 个高度不符", h.len());
     assert!(origin.is_finite() && size.is_finite() && size.min_element() > 0., "地形原点 {origin} 或范围 {size} 无效");
     let chunk_grid = if crate::batch::terrain_enabled() { 2 * CHUNK_GRID } else { CHUNK_GRID };
     let count_z = (nz - 1).div_ceil(chunk_grid);
     let count_x = (nx - 1).div_ceil(chunk_grid);
-    let warp = warp_preview().then(|| slope_offsets(h, grid, size / Vec2::new((nx - 1) as f32, (nz - 1) as f32)));
+    let warp = warp_preview().then(|| slope_offsets(h, grid, size / Vec2::new((nx - 1) as f32, (nz - 1) as f32))).map(std::sync::Arc::new);
     (0..count_x * count_z).map(move |i| {
-        chunk(h, grid, origin, size, [i / count_z * chunk_grid, i % count_z * chunk_grid], chunk_grid, warp.as_deref())
+        Tile { grid, origin, size, start: [i / count_z * chunk_grid, i % count_z * chunk_grid], span: chunk_grid, warp: warp.clone() }
     })
 }
 

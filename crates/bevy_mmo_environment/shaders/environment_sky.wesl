@@ -42,6 +42,8 @@ fn star_layer(uv: vec2<f32>, count: f32, cutoff: f32) -> vec3<f32> {
     let field = fract(uv + 1.) * vec2<f32>(count, count * 0.5);
     let cell = floor(field);
     let power = hash(cell + 91.);
+    // 星核和光晕都在阈值下归零，先省去空星格的后三次散列。
+    if power <= min(cutoff, 0.9988) { return vec3<f32>(0.); }
     let offset = vec2<f32>(hash(cell + 7.), hash(cell + 23.)) * 0.7 + 0.15;
     let delta = fract(field) - offset;
     let r = length(delta);
@@ -59,7 +61,7 @@ fn milky_way(dir: vec3<f32>) -> vec3<f32> {
     let h = dot(dir, axis);
     let s = dot(dir, core);
     let latitude = asin(clamp(h, -1., 1.));
-    if abs(latitude) > 0.68 { return vec3<f32>(0.); }
+    if abs(latitude) >= 0.68 || s <= -1. { return vec3<f32>(0.); }
     let longitude = atan2(dot(dir, cross(axis, core)), s);
     let uv = vec2<f32>(longitude, latitude);
     let p = uv * vec2<f32>(3.4, 8.);
@@ -99,10 +101,15 @@ fn fragment(in: SkyVertex) -> @location(0) vec4<f32> {
         let east = normalize(cross(sky.pole.xyz, sky.meridian.xyz));
         let dir = vec3<f32>(dot(d, sky.meridian.xyz), dot(d, east), dot(d, sky.pole.xyz));
         // 双投影在各自极区前淡出，星点不会在天极拉成长条。
-        let equatorial = vec2<f32>(atan2(dir.y, dir.z) / 6.283185, asin(clamp(dir.x, -1., 1.)) / 3.141593);
-        let polar = vec2<f32>(atan2(dir.z, dir.x) / 6.283185, asin(clamp(dir.y, -1., 1.)) / 3.141593);
-        let stars = 3.2 * star_layer(equatorial, 464., 0.955) * (1. - smoothstep(0.55, 0.88, abs(dir.x))) +
-            1.45 * star_layer(polar, 850., 0.908) * (1. - smoothstep(0.55, 0.88, abs(dir.y)));
+        var stars = vec3<f32>(0.);
+        if abs(dir.x) < 0.88 {
+            let equatorial = vec2<f32>(atan2(dir.y, dir.z) / 6.283185, asin(dir.x) / 3.141593);
+            stars = 3.2 * star_layer(equatorial, 464., 0.955) * (1. - smoothstep(0.55, 0.88, abs(dir.x)));
+        }
+        if abs(dir.y) < 0.88 {
+            let polar = vec2<f32>(atan2(dir.z, dir.x) / 6.283185, asin(dir.y) / 3.141593);
+            stars += 1.45 * star_layer(polar, 850., 0.908) * (1. - smoothstep(0.55, 0.88, abs(dir.y)));
+        }
         let sky_depth = smoothstep(0., 0.34, d.y) * (1. - day) * (1. - 0.86 * sky.pole.w);
         color += (stars + milky_way(dir)) * sky_depth;
     }
@@ -131,17 +138,19 @@ fn fragment(in: SkyVertex) -> @location(0) vec4<f32> {
         color = mix(color, face, disk * sky_visible * (1. - day * (1. - lit * 0.32)));
     }
 
+    let overcast = mix(vec3<f32>(0.018, 0.025, 0.043), vec3<f32>(0.39, 0.45, 0.51), day);
+    let haze = clamp(sky.meridian.w * (0.33 + 0.63 * horizon), 0., 1.);
+    if sky_visible == 0. { return vec4<f32>(mix(color, overcast, haze), 1.); }
     let cloud_xy = d.xz / max(0.18, d.y + 0.24) * 2.8;
     let theta = sky.cloud_time.x * 6.283185;
     let p = cloud_xy + vec2<f32>(sin(theta), cos(theta)) * 0.7;
     let density = 0.66 * noise(p) + 0.24 * noise(p * 2.1) + 0.10 * noise(p * 4.5);
     let cloud = smoothstep(0.91 - 0.75 * sky.pole.w, 1.06 - 0.62 * sky.pole.w, density) * sky_visible;
-    let overcast = mix(vec3<f32>(0.018, 0.025, 0.043), vec3<f32>(0.39, 0.45, 0.51), day);
     let silver = smoothstep(0.12, 0.53, cloud) * (1. - smoothstep(0.57, 0.94, cloud));
     let rim = vec3<f32>(0.46, 0.6, 1.) * (1. - day) * max(lunar,0.) * full * 0.23 +
         vec3<f32>(1., 0.69, 0.40) * max(sun_angle,0.) * day * (0.15 + 0.55 * twilight);
     let storm = max(sky.cloud_time.y, sky.cloud_time.z * 0.46);
     color = mix(color, overcast * (1.35 - density * (0.65 + 0.42 * storm)), cloud) + silver * rim;
-    color = mix(color, overcast, clamp(sky.meridian.w * (0.33 + 0.63 * horizon), 0., 1.));
+    color = mix(color, overcast, haze);
     return vec4<f32>(color, 1.);
 }

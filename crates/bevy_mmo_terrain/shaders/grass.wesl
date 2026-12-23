@@ -54,6 +54,7 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
     let t=time*1.4;
 @else
     let t=time*params.w*14.;
+    if gain==0. { return vec3<f32>(0.); }
     let gust=sin(time*1.4-dot(root,vec2<f32>(0.36,0.27)));
     let flutter=sin(phase+2.63*t);
     return gain*vec3<f32>(gust+0.25*flutter,-0.12*gust*gust+0.08*flutter,0.56*gust-0.32*flutter);
@@ -63,7 +64,7 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
 @if(LENS_BEND)
 fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
     let eye=motion.contacts[at];
-    if eye.w==0. || any(abs(motion.contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
+    if flex<=0. || eye.w==0. || any(abs(motion.contacts[33].xyz-view.world_position.xyz)>vec3<f32>(0.005)) {return vec3<f32>(0.);}
     let actor=motion.contacts[at+1u];
     let h=mix(1.,1.58,actor.w);
     let axis=actor.xyz+vec3<f32>(0.,h,0.)-eye.xyz;

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_kit"
-version = "0.1.26"
+version = "0.1.29-rc.3"
 edition = "2024"
 
 description = "Integrated Bevy MMO plugins, browser runtime, managed server components and asset tools."
@@ -18,15 +18,15 @@ webgl-web = ["bevy/webgl2", "bevy_mmo_render/webgl-web"]
 [dependencies]
 meshopt-rs = { version = "=0.1.2", features = ["experimental"] }
 bevy_mmo_audio = { version = "0.2", path = "../bevy_mmo_audio" }
-bevy_mmo_avatar = { version = "0.2.1", path = "../bevy_mmo_avatar" }
+bevy_mmo_avatar = { version = "=0.2.2-rc.2", path = "../bevy_mmo_avatar" }
 bevy_mmo_camera = { version = "0.1.2", path = "../bevy_mmo_camera" }
 bevy_mmo_core = { version = "0.1.2", path = "../bevy_mmo_core" }
 bevy_mmo_fx = { version = "0.1.4", path = "../bevy_mmo_fx" }
 bevy_mmo_nav = { version = "0.1", path = "../bevy_mmo_nav" }
 bevy_mmo_net = { version = "0.2", path = "../bevy_mmo_net" }
 # 客户端与托管服务端使用同一环境模型。
-bevy_mmo_environment = { version = "=0.1.5", path = "../bevy_mmo_environment" }
+bevy_mmo_environment = { version = "=0.1.6", path = "../bevy_mmo_environment" }
 bevy_mmo_render = { version = "0.4.1", path = "../bevy_mmo_render" }
-bevy_mmo_terrain = { version = "=0.1.16", path = "../bevy_mmo_terrain", features = ["ground-weather"] }
+bevy_mmo_terrain = { version = "=0.1.20", path = "../bevy_mmo_terrain", features = ["ground-weather"] }
 bevy_mmo_ui = { version = "0.2", path = "../bevy_mmo_ui" }
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset"] }
