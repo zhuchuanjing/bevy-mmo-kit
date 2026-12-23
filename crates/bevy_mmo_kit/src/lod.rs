@@ -98,9 +98,12 @@ enum Kind {
 
 impl Kind {
     fn ranges(self, under_load: bool) -> [f32; 2] {
-        if self == Self::Grass && under_load {
-            // 压力下提前抽稀，但保留脚边完整草簇及原可见距离。
-            return [8., 18.];
+        if under_load {
+            match self {
+                Self::Grass => return [8., 18.],
+                Self::Crown => return [10., 26.],
+                _ => {}
+            }
         }
         if COMPACT_GEOMETRY {
             return match self {
@@ -306,7 +309,8 @@ fn switch(
         } else {
             distance_squared * scale_squared
         };
-        let visual = tier(detail.tier, visual_distance_squared, ranges);
+        let visual = tier(detail.tier, visual_distance_squared, ranges)
+            .max(usize::from(kind == Kind::Grass && under_load));
         let independent_shadow = shadows && detail.casts;
         let shadow = if independent_shadow {
             tier(detail.shadow, distance_squared, [ranges[0] * 0.60, ranges[1] * 0.60])
@@ -412,13 +416,14 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn grass_load_reduction_keeps_near_grass_and_other_mesh_ranges() {
+    fn vegetation_load_reduction_does_not_change_actor_or_structure_ranges() {
         let normal = Kind::Grass.ranges(false);
         let reduced = Kind::Grass.ranges(true);
         assert_eq!(tier(2, 7_f32.powi(2), reduced), 0);
         assert_eq!(tier(0, 22_f32.powi(2), reduced), 2);
         assert!(tier(2, 22_f32.powi(2), normal) < 2);
-        for kind in [Kind::Ground, Kind::Prop, Kind::Crown, Kind::Actor] {
+        assert!(Kind::Crown.ranges(true)[1] < Kind::Crown.ranges(false)[1]);
+        for kind in [Kind::Ground, Kind::Prop, Kind::Actor] {
             assert_eq!(kind.ranges(true), kind.ranges(false));
         }
     }
