@@ -50,10 +50,14 @@ impl Plugin for LodPlugin {
 }
 
 #[derive(Resource, Default)]
-pub struct LodView(Option<(Vec3, f32)>);
+pub struct LodView {
+    camera: Option<(Vec3, f32)>,
+    frame: u32,
+}
 
 fn read_view(mut view: ResMut<LodView>, camera: Query<(&Transform, &Projection), With<MainCamera>>) {
-    view.0 = camera.single().ok().map(|(t, p)| (t.translation, scale(p)));
+    view.camera = camera.single().ok().map(|(t, p)| (t.translation, scale(p)));
+    view.frame = view.frame.wrapping_add(1);
 }
 
 fn scale(projection: &Projection) -> f32 {
@@ -66,7 +70,7 @@ fn scale(projection: &Projection) -> f32 {
 impl LodView {
     /// 分散不同角色的采样时刻，保持骑手和坐骑同步。角色根节点、计时和战斗每帧更新。
     pub fn sample(&self, time: &Time, position: Vec3, id: u64) -> bool {
-        let Some((eye, scale)) = self.0 else { return true };
+        let Some((eye, scale)) = self.camera else { return true };
         let distance = eye.distance(position) * scale;
         let hz = if distance >= 52. {
             12.
@@ -75,7 +79,13 @@ impl LodView {
         } else {
             return true;
         };
-        let phase = (id.wrapping_mul(2654435761) & 255) as f64 / 256.;
+        let stagger = (id.wrapping_mul(2654435761) & 255) as u32;
+        if COMPACT_GEOMETRY && distance >= 42. && time.delta_secs() >= 1. / 16. {
+            // 慢到每帧都越过动画采样时钟时，按实体编号错开骨骼更新。
+            // 骑手、坐骑和变身共用编号，移动根节点和战斗时钟仍逐帧处理。
+            return self.frame.is_multiple_of(2) == stagger.is_multiple_of(2);
+        }
+        let phase = f64::from(stagger) / 256.;
         let now = time.elapsed_secs_f64() * hz + phase;
         now.floor() != (now - time.delta_secs_f64() * hz).floor()
     }
@@ -102,16 +112,9 @@ impl Kind {
             // 压力下提前抽稀，但保留脚边完整草簇及原可见距离。
             return [8., 18.];
         }
-        if COMPACT_GEOMETRY {
-            return match self {
-                Self::Ground => [22., 50.],
-                Self::Prop => [22., 50.],
-                Self::Crown => [18., 40.],
-                Self::Grass => [13., 30.],
-                Self::Actor => [19., 40.],
-            };
-        }
         match self {
+            Self::Ground if COMPACT_GEOMETRY => [22., 50.],
+            Self::Grass if COMPACT_GEOMETRY => [13., 30.],
             Self::Ground => [42., 92.],
             Self::Prop => [38., 85.],
             Self::Crown => [32., 76.],
@@ -532,7 +535,7 @@ mod tests {
 
     #[test]
     fn pose_intervals_preserve_time() {
-        let view = LodView(Some((Vec3::ZERO, 1.)));
+        let view = LodView { camera: Some((Vec3::ZERO, 1.)), ..default() };
         let mut time = Time::<()>::default();
         let mut updates = [0; 3];
         for _ in 0..60 {

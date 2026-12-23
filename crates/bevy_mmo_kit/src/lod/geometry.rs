@@ -26,21 +26,12 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
                     return None;
                 }
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。
-                let (error, percent) = if COMPACT_GEOMETRY {
-                    let error = match kind {
-                        Kind::Actor => 0.018,
-                        Kind::Crown => 0.18,
-                        _ => 0.11,
-                    };
-                    (error * if far { 2.5 } else { 1. }, if far { 16 } else { 42 })
-                } else {
-                    let error = match kind {
-                        Kind::Actor => 0.009,
-                        Kind::Crown => 0.08,
-                        _ => 0.035,
-                    };
-                    (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 })
+                let error = match kind {
+                    Kind::Actor => 0.009,
+                    Kind::Crown => 0.08,
+                    _ => 0.035,
                 };
+                let (error, percent) = (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 });
                 let mut out = vec![0; original.len()];
                 let target = original.len() / 3 * percent / 100 * 3;
                 let n = meshopt_rs::simplify::simplify(&mut out, &original, pos, target, error / extent);

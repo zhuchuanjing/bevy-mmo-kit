@@ -299,6 +299,7 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
     let mut colors = Vec::with_capacity(n);
     let mut indices = Vec::with_capacity(count * if tuft { 24 } else { 12 });
     for [x, y, z, dx, dz, h, r, g, b] in stems {
+        let first = pos.len();
         let stem = Vec3::new(x, y, z);
         let root = (Vec2::new(x, -z) - min) / size;
         let root = [root.x, 1. - root.y];
@@ -345,7 +346,6 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
                         normals.push((up.lerp(Vec3::Y, t) + spread * sign + across * (t * 0.36)).normalize().to_array());
                         uv.push([0.5 + sign * 0.5, 1. - t]);
                         roots.push(root);
-                        // 顶点色的透明通道只用于区分草扇和花卉，裁切仍以成品贴图为准。
                         colors.push([r, g, b, 0.]);
                     }
                 }
@@ -358,6 +358,30 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
             roots.extend([root; 4]);
             colors.extend([[r, g, b, 1.]; 4]);
             indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        }
+        // 与顶点着色器使用相同的根部坐标。把固定的倾斜、色调和铺贴在装配时算一次。
+        // 顶点色的 W 留给阵风初始相位，纹理的透明裁切仍沿用原素材。
+        let root_world = (Vec2::from(root) - Vec2::Y) * size + Vec2::new(min.x, -min.y);
+        let seed = root_world.dot(Vec2::new(11.79, 27.41));
+        let lean = Vec2::new(seed.sin(), (seed * 1.57).cos());
+        let curl = seed.cos();
+        let meadow = root_world.dot(Vec2::new(0.72, -0.54)).sin();
+        let pigment = if tuft { Vec3::new(0.90 + 0.24 * meadow + 0.12 * lean.y, 1.12, 1.68 - 0.24 * meadow) } else { Vec3::ONE };
+        for i in first..pos.len() {
+            let mut p = Vec3::from(pos[i]);
+            let height = 1. - uv[i][1];
+            let phase = seed + (p.xz() - root_world).dot(Vec2::new(1.3, 2.1));
+            let rise = if tuft { 0.17 * curl + 0.13 * phase.sin() } else { 0.09 * curl };
+            p += Vec3::new(lean.x * 0.18 * height, rise, lean.y * 0.22 * height) * height;
+            if tuft {
+                p.y -= 0.065 * uv[i][1];
+                uv[i][0] = uv[i][0] * (2.12 + 0.43 * lean.x) + 0.43 * lean.y;
+            }
+            let leaf = Vec3::new(0.73, 0.89, 1.16).lerp(Vec3::new(1.22, 1.12, 0.85), height);
+            let light = (0.51 + 0.90 * height) * (1. + 0.15 * lean.y + 0.14 * meadow);
+            pos[i] = p.to_array();
+            colors[i] = (Vec3::new(r, g, b) * leaf * pigment * light)
+                .extend(phase.rem_euclid(std::f32::consts::TAU)).to_array();
         }
     }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
@@ -373,6 +397,25 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
 mod tests {
     use super::*;
     use bevy::render::render_resource::{AstcBlock, AstcChannel, Extent3d};
+
+    #[test]
+    fn tuft_bakes_static_root_pose_and_preserves_billboard_geometry() {
+        use bevy::mesh::VertexAttributeValues;
+        let make = |shape| mesh(
+            [[0., 0., 0., 1., 0., 1., 1., 1., 1.]].into_iter(),
+            Vec2::ZERO, Vec2::splat(100.), shape, |_| 0.,
+        );
+        let tuft = make(Shape::Tuft);
+        let Some(VertexAttributeValues::Float32x3(pos)) = tuft.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("草簇缺少位置") };
+        let Some(VertexAttributeValues::Float32x2(uv)) = tuft.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!("草簇缺少贴图坐标") };
+        let Some(VertexAttributeValues::Float32x4(colors)) = tuft.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("草簇缺少颜色") };
+        assert!(Vec3::from(pos[0]).abs_diff_eq(Vec3::new(-0.72, -0.14, 0.), 0.000001));
+        assert_eq!(uv[0], [0.43, 1.]);
+        assert!((colors[0][3].sin() - (-0.72_f32 * 1.3).sin()).abs() < 0.00001);
+        let billboard = make(Shape::Billboard);
+        let Some(VertexAttributeValues::Float32x3(pos)) = billboard.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("公告板缺少位置") };
+        assert_eq!(pos[0], [-1., 0., -1.]);
+    }
 
     #[test]
     fn rectangular_coverage_keeps_last_mip() {
