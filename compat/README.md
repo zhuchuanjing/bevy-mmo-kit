@@ -15,3 +15,7 @@ The `cpal` 0.18.2 patch and the `rodio` 0.22.2 compatibility package are also Gi
 The [wgpu 30.0.2 patch](patches/wgpu-30.0.2-webgpu-queue-buffer-init.patch) uses a queue upload to initialize GPU-only buffers on browser WebGPU. This avoids the synchronous GPU-process call made by WebKit's `getMappedRange`. The patch keeps the reported buffer size and zero-filled alignment padding.
 
 Applications using Bevy 0.20.1 can pin `compat/crates/wgpu`, `compat/crates/bevy_render`, and `compat/crates/bevy_pbr` together from this repository. Browser WebGPU initializes buffers through queue uploads and compiles pipelines asynchronously. Input and asset loading keep running while the renderer waits to acquire the next drawable. Lighting statistics and shader buffer readbacks wait for pending pipeline compilation and recycle their buffers if the browser rejects a mapping. See [WebKit bug 324043](https://bugs.webkit.org/show_bug.cgi?id=324043).
+
+## WebGL2 mesh bindings
+
+The Bevy 0.20.1 `bevy_pbr` patch reuses model and skin bind groups on the CPU preprocessing path when the device has no shader storage buffers. Reuse requires the same instance buffer range, layouts and mesh metadata buffer. The cache tracks both orders of the current and previous skin buffers and releases entries when their slabs disappear. Lightmaps and morph targets are still prepared each frame.

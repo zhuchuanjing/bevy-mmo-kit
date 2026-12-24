@@ -3810,13 +3810,28 @@ impl SpecializedMeshPipeline for MeshPipeline {
 /// If GPU mesh preprocessing isn't in use, these are global to the scene. If
 /// GPU mesh preprocessing is in use, these are specific to a single phase.
 pub struct MeshPhaseBindGroups {
-    /// Map metadata slab id to model-only bind group.
-    model_only: HashMap<MeshSlabId, BindGroup>,
-    /// Map metadata slab id to skinned bind group.
-    skinned: HashMap<MeshSlabId, MeshBindGroupPair>,
+    meshes: HashMap<MeshSlabId, SlabBindings>,
+    model: Option<ModelBinding>,
     /// Bind groups for meshes with morph targets.
     morph_targets: MeshMorphTargetBindGroups,
     lightmaps: HashMap<(MeshSlabId, LightmapSlabIndex), BindGroup>,
+}
+
+// WebGL2 每个网格独占元数据缓冲。缓冲内容更新不改变绑定，扩容或布局改变则必须重建。
+struct ModelBinding {
+    buffer: Buffer,
+    offset: u64,
+    size: Option<BufferSize>,
+    layouts: [BindGroupLayoutId; 3],
+}
+
+struct SlabBindings {
+    metadata: BufferId,
+    model_only: BindGroup,
+    skinned: MeshBindGroupPair,
+    skin_buffers: (BufferId, BufferId),
+    swapped: Option<MeshBindGroupPair>,
+    used: bool,
 }
 
 /// Stores bind groups for each mesh with morph targets.
@@ -3886,8 +3901,8 @@ impl MeshPhaseBindGroups {
     /// explicitly.
     pub fn new(render_device: &RenderDevice) -> MeshPhaseBindGroups {
         MeshPhaseBindGroups {
-            model_only: HashMap::default(),
-            skinned: HashMap::default(),
+            meshes: HashMap::default(),
+            model: None,
             morph_targets: if skins_use_uniform_buffers(&render_device.limits()) {
                 MeshMorphTargetBindGroups::Uniform(HashMap::default())
             } else {
@@ -3898,8 +3913,8 @@ impl MeshPhaseBindGroups {
     }
 
     pub fn reset(&mut self) {
-        self.model_only.clear();
-        self.skinned.clear();
+        self.meshes.clear();
+        self.model = None;
         self.morph_targets.clear();
         self.lightmaps.clear();
     }
@@ -3952,14 +3967,14 @@ impl MeshPhaseBindGroups {
                 }
             },
             (true, MeshMorphBindGroupKey::NoMorphTargets, _) => self
-                .skinned
+                .meshes
                 .get(&metadata_slab_id)
-                .map(|bind_group_pair| bind_group_pair.get(motion_vectors)),
+                .map(|bindings| bindings.skinned.get(motion_vectors)),
             (false, MeshMorphBindGroupKey::NoMorphTargets, Some(lightmap_slab)) => {
                 self.lightmaps.get(&(metadata_slab_id, lightmap_slab))
             }
             (false, MeshMorphBindGroupKey::NoMorphTargets, None) => {
-                self.model_only.get(&metadata_slab_id)
+                self.meshes.get(&metadata_slab_id).map(|bindings| &bindings.model_only)
             }
         }
     }
@@ -4033,7 +4048,32 @@ pub fn prepare_mesh_bind_groups(
                 )
             }
         };
-        cpu_preprocessing_mesh_bind_groups.reset();
+        let groups = &mut cpu_preprocessing_mesh_bind_groups;
+        if render_device.limits().max_storage_buffers_per_shader_stage == 0
+            && let BindingResource::Buffer(binding) = &instance_data_binding
+        {
+            let layouts = &mesh_pipeline.mesh_layouts;
+            let ids = [&layouts.model_only, &layouts.skinned, &layouts.skinned_motion]
+                .map(|layout| pipeline_cache.get_bind_group_layout(layout).id());
+            if !groups.model.as_ref().is_some_and(|old| {
+                &*old.buffer == binding.buffer
+                    && old.offset == binding.offset
+                    && old.size == binding.size
+                    && old.layouts == ids
+            }) {
+                groups.meshes.clear();
+                groups.model = Some(ModelBinding {
+                    buffer: binding.buffer.clone().into(),
+                    offset: binding.offset,
+                    size: binding.size,
+                    layouts: ids,
+                });
+            }
+            groups.morph_targets.clear();
+            groups.lightmaps.clear();
+        } else {
+            groups.reset();
+        }
 
         // In this path, we only have a single set of bind groups for all phases.
         prepare_mesh_bind_groups_for_phase(
@@ -4124,34 +4164,39 @@ fn prepare_mesh_bind_groups_for_phase(
         let metadata_buffer = mesh_allocator
             .buffer_for_slab(metadata_slab_id)
             .unwrap_or(&metadata_fallback_buffer.buffer);
-        groups.model_only.insert(
-            metadata_slab_id,
-            layouts.model_only(render_device, pipeline_cache, &model, metadata_buffer),
-        );
-
-        // Create the skinned mesh bind group with the current and previous buffers
-        // (the latter being for motion vector computation).
         let (skin, prev_skin) = (&skins_uniform.current_buffer, &skins_uniform.prev_buffer);
-        groups.skinned.insert(
-            metadata_slab_id,
-            MeshBindGroupPair {
-                motion_vectors: layouts.skinned_motion(
-                    render_device,
-                    pipeline_cache,
-                    &model,
-                    metadata_buffer,
-                    skin,
-                    prev_skin,
-                ),
-                no_motion_vectors: layouts.skinned(
-                    render_device,
-                    pipeline_cache,
-                    &model,
-                    metadata_buffer,
-                    skin,
-                ),
-            },
-        );
+        let skin_buffers = (skin.id(), prev_skin.id());
+        let make_skin = || MeshBindGroupPair {
+            motion_vectors: layouts.skinned_motion(
+                render_device, pipeline_cache, &model, metadata_buffer, skin, prev_skin,
+            ),
+            no_motion_vectors: layouts.skinned(
+                render_device, pipeline_cache, &model, metadata_buffer, skin,
+            ),
+        };
+        let make_bindings = || SlabBindings {
+            metadata: metadata_buffer.id(),
+            model_only: layouts.model_only(render_device, pipeline_cache, &model, metadata_buffer),
+            skinned: make_skin(),
+            skin_buffers,
+            swapped: None,
+            used: true,
+        };
+        let bindings = groups.meshes.entry(metadata_slab_id).or_insert_with(make_bindings);
+        if bindings.metadata != metadata_buffer.id() {
+            *bindings = make_bindings();
+        } else if bindings.skin_buffers != skin_buffers {
+            // 骨骼系统逐帧交换当前和上一帧。只保留这一对缓冲的两个排列。
+            if bindings.skin_buffers == (skin_buffers.1, skin_buffers.0) {
+                let next = bindings.swapped.take().unwrap_or_else(make_skin);
+                bindings.swapped = Some(core::mem::replace(&mut bindings.skinned, next));
+            } else {
+                bindings.skinned = make_skin();
+                bindings.swapped = None;
+            }
+            bindings.skin_buffers = skin_buffers;
+        }
+        bindings.used = true;
 
         // Create the morphed bind groups with storage buffers.
         if weights_uniform.current_buffer.buffer().is_some() {
@@ -4211,6 +4256,11 @@ fn prepare_mesh_bind_groups_for_phase(
                 ),
             );
         }
+    }
+
+    // 同帧回收已卸载的分区，不能让绑定继续持有被替换的网格。
+    if groups.model.is_some() {
+        groups.meshes.retain(|_, bindings| core::mem::take(&mut bindings.used));
     }
 
     // Create the morphed bind groups with uniforms.
