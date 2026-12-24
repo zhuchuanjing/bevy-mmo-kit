@@ -59,7 +59,7 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 Add the crates you need to a Bevy 0.20 project. This command adds the terrain and rendering crates.
 
 ```sh
-cargo add bevy_mmo_terrain@0.1 bevy_mmo_render@0.3
+cargo add bevy_mmo_terrain@0.1 bevy_mmo_render@0.4
 ```
 
 For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match your separate WebGPU or WebGL2 build. The game launcher selects a build and an ASTC or BC7 texture pack using the device’s actual capabilities. Applications supply their own assets, layouts, protocol messages and gameplay rules.
