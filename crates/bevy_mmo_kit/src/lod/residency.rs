@@ -1,5 +1,5 @@
 //! 只管理显式登记的静态世界坐标网格。地形高度、寻路、屋顶和镜头遮挡均独立于网格。
-use super::Detail;
+use super::{Detail, geometry};
 use crate::scene::LandscapeChunk;
 use bevy::{
     camera::{primitives::Aabb, visibility::{RenderLayers, VisibilityRange}},
@@ -50,6 +50,7 @@ pub(super) fn update(
     }).collect();
     if views.is_empty() { return; }
 
+    let mut restore = Vec::new();
     for (entity, chunk, resident, range, detail) in &chunks {
         let pad = if resident { RELEASE } else { PREFETCH };
         let bounds = chunk.bounds;
@@ -75,7 +76,7 @@ pub(super) fn update(
         });
         if needed == resident { continue; }
         if needed {
-            commands.entity(entity).insert(Mesh3d(meshes.add(chunk.rebuild())));
+            restore.push((entity, chunk));
         } else {
             // 移除最后的强句柄，让 Bevy 同时回收 GPU 缓冲和未提交的中、远档顶点。
             if let Some(proxy) = detail.and_then(|d| d.proxy) {
@@ -84,6 +85,9 @@ pub(super) fn update(
             }
             commands.entity(entity).remove::<(Mesh3d, Detail)>();
         }
+    }
+    for (entity, mesh) in geometry::map_jobs(&restore, |&(entity, chunk)| (entity, chunk.rebuild())) {
+        commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
     }
 }
 
