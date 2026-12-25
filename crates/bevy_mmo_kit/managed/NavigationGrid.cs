@@ -126,7 +126,13 @@ internal sealed partial class Navigation {
                     .Select(row => Convert.FromHexString(row.GetString())).ToArray();
                 InvalidDataException Invalid() =>
                     new($"{path} 组合机关 {string.Join(",", members)} 的通行格或状态表无效");
-                if (members.Length < 2 || members.Length != axes.Length || cells.Length == 0 || cells.Length != baseline.Length ||
+                var geometry = group.TryGetProperty("geometry", out var segments)
+                    ? segments.Deserialize<int[][][]>() ?? throw Invalid()
+                    : [];
+                if (members.Length < 2 || members.Length != axes.Length ||
+                    cells.Length == 0 && geometry.Length == 0 || cells.Length != baseline.Length ||
+                    geometry.Length != 0 && geometry.Length != palette.Length ||
+                    geometry.Any(row => row is not [var walls, var support] || !Segment(walls, 36) || !Segment(support, 44)) ||
                     palette.Any(frame => frame.Length != cells.Length) || states.Any(index => (uint)index >= palette.Length))
                     throw Invalid();
                 int[] widths = new int[members.Length];
@@ -147,6 +153,8 @@ internal sealed partial class Navigation {
                     throw Invalid();
                 return new Overlap(members, cells, baseline, axes, widths, states, palette);
             }
+
+            static bool Segment(int[] segment, int stride) => segment is [>= 0, >= 0] && segment[1] % stride == 0;
         }
     }
 

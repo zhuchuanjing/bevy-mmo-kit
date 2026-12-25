@@ -79,7 +79,7 @@ struct Gate {
 }
 
 // 组合区独占一组格子。每条轴按关闭帧、开启帧的顺序映射到去重后的姿态，
-// 多轴按行主序查整组通行位，几何和显示仍由各自原动画驱动。
+// 多轴按行主序查整组通行位。受组合状态影响的几何可与通行位共用状态表。
 #[derive(Deserialize)]
 struct Overlap {
     tracks: Vec<usize>,
@@ -89,10 +89,14 @@ struct Overlap {
     axes: Vec<Vec<usize>>,
     states: Vec<usize>,
     palette: Vec<GridFrame>,
+    #[serde(default)]
+    geometry: Vec<[Segment; 2]>,
     #[serde(skip)]
     widths: Vec<usize>,
     #[serde(skip)]
     applied: Option<usize>,
+    #[serde(skip)]
+    layer: Models,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +107,8 @@ impl Overlap {
         if self.tracks.len() < 2
             || self.tracks.len() != self.axes.len()
             || self.tracks.windows(2).any(|pair| pair[0] >= pair[1])
-            || self.cells.is_empty()
+            || (self.cells.is_empty() && self.geometry.is_empty())
+            || (!self.geometry.is_empty() && self.geometry.len() != self.palette.len())
             || !valid_cells(&self.cells, &self.base, grid, cells)
             || self.palette.iter().any(|frame| frame.0.len() != self.cells.len())
             || self.states.iter().any(|&state| state >= self.palette.len())
@@ -130,7 +135,7 @@ impl Overlap {
         length == self.states.len()
     }
 
-    fn apply(&mut self, gates: &[Gate], grid: &mut [u8]) -> bool {
+    fn apply(&mut self, gates: &[Gate], grid: &mut [u8], geometry: &[u8], size: [usize; 2]) -> io::Result<bool> {
         let mut index = 0;
         for ((&track, axis), &width) in self.tracks.iter().zip(&self.axes).zip(&self.widths) {
             let gate = &gates[track];
@@ -139,10 +144,17 @@ impl Overlap {
         }
         let state = self.states[index];
         if self.applied == Some(state) {
-            return false;
+            return Ok(false);
+        }
+        let mut changed = write_flags(&self.cells, &self.palette[state].0, grid);
+        if let Some(&[walls, support]) = self.geometry.get(state)
+            && self.applied.map(|previous| self.geometry[previous]) != Some([walls, support])
+        {
+            self.layer = Models::read(walls.read(geometry, 36)?, support.read(geometry, 44)?, size)?;
+            changed = true;
         }
         self.applied = Some(state);
-        write_flags(&self.cells, &self.palette[state].0, grid)
+        Ok(changed)
     }
 }
 
@@ -274,6 +286,10 @@ impl Gates {
             if !overlap.validate(&doc.gates, &blocking.raw[8..], &mut used) {
                 return Err(io::Error::other(format!("组合机关 {:?} 的通行格或状态表无效", overlap.tracks)));
             }
+            for &[walls, support] in &overlap.geometry {
+                walls.read(&geometry, 36)?;
+                support.read(&geometry, 44)?;
+            }
         }
         strip::<36>(walls, doc.remove[0].read(&geometry, 36)?)?;
         strip::<44>(surfaces, doc.remove[1].read(&geometry, 44)?)?;
@@ -333,7 +349,10 @@ impl Gates {
         if self.gates.iter().all(|g| g.applied == Some((g.opening, g.tick, g.enabled))) {
             return Ok(false);
         }
-        // 同一空间桶可能含两扇门，按添加的逆序移除，保留桶里的静态面。
+        // 同一空间桶可能含多层机关，按添加的逆序移除，保留桶里的静态面。
+        for overlap in self.overlaps.iter().rev().filter(|overlap| !overlap.geometry.is_empty()) {
+            models.remove_layer(&overlap.layer);
+        }
         for g in self.gates.iter().rev() {
             models.remove_layer(&g.layer);
         }
@@ -356,7 +375,10 @@ impl Gates {
             models.add_layer(&g.layer)?;
         }
         for overlap in &mut self.overlaps {
-            changed |= overlap.apply(&self.gates, &mut grid.raw[8..]);
+            changed |= overlap.apply(&self.gates, &mut grid.raw[8..], &self.geometry, [width * 2, height * 2])?;
+            if !overlap.geometry.is_empty() {
+                models.add_layer(&overlap.layer)?;
+            }
         }
         Ok(changed)
     }
@@ -492,6 +514,37 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_animations_replace_their_shared_support_layer() {
+        let (_, mut grid) = scene();
+        let mut doc = overlap_scene();
+        let group = &mut doc["overlaps"][0];
+        group["cells"] = json!([]);
+        group["base"] = json!("");
+        group["palette"] = json!(["", "", "", ""]);
+        group["geometry"] = json!([
+            [[0, 0], [0, 0]], [[0, 0], [0, 44]],
+            [[0, 0], [0, 0]], [[0, 0], [44, 44]]
+        ]);
+        let mut geometry = Vec::new();
+        for y in [1.0_f32, 2.0] {
+            geometry.extend(0_u32.to_le_bytes());
+            for v in [y, 0., y, 0., 0.5, y, 0., 0., y, -0.5] {
+                geometry.extend(v.to_le_bytes());
+            }
+        }
+        let data = serde_json::to_vec(&doc).unwrap();
+        let mut gates = Gates::read(&data, geometry, &grid, &mut vec![], &mut vec![], 2).unwrap();
+        let mut models = Models::default();
+        let point = Vec2::splat(0.1);
+        for (states, height) in [([0, 0], 0.), ([0, 1], 1.), ([1, 1], 2.), ([1, 0], 0.), ([0, 1], 1.)] {
+            gates.enter(&states);
+            gates.apply(&mut grid, &mut models, [1, 1]).unwrap();
+            assert_eq!(models.support(point, 0., Vec3::Y).0, height);
+            assert!(!gates.apply(&mut grid, &mut models, [1, 1]).unwrap());
+        }
+    }
+
+    #[test]
     fn overlap_rejects_bad_cells_indices_and_incomplete_pose_products() {
         let (_, grid) = scene();
         let doc = overlap_scene();
@@ -500,6 +553,8 @@ mod tests {
             ("base", json!("ff")), ("axes", json!([[1,0],[1,0,0,1]])),
             ("axes", json!([[2,0,0,2],[1,0,0,1]])), ("states", json!([0,1,2])),
             ("states", json!([0,1,2,4])), ("palette", json!(["00","01","02","0700"])),
+            ("geometry", json!([[[0,0],[0,0]]])),
+            ("geometry", json!([[[0,0],[0,0]],[[0,0],[0,0]],[[0,0],[0,0]],[[1,0],[0,0]]])),
         ] {
             let mut test = doc.clone();
             test["overlaps"][0][key] = bad;

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_kit"
-version = "0.1.29-rc.5"
+version = "0.1.29-rc.6"
 edition = "2024"
 
 description = "Integrated Bevy MMO plugins, browser runtime, managed server components and asset tools."
@@ -27,6 +27,6 @@ bevy_mmo_net = { version = "0.2", path = "../bevy_mmo_net" }
 # 客户端与托管服务端使用同一环境模型。
 bevy_mmo_environment = { version = "=0.1.6", path = "../bevy_mmo_environment" }
 bevy_mmo_render = { version = "0.4.1", path = "../bevy_mmo_render" }
-bevy_mmo_terrain = { version = "=0.1.21", path = "../bevy_mmo_terrain", features = ["ground-weather"] }
+bevy_mmo_terrain = { version = "=0.1.22", path = "../bevy_mmo_terrain", features = ["ground-weather"] }
 bevy_mmo_ui = { version = "0.2", path = "../bevy_mmo_ui" }
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset"] }

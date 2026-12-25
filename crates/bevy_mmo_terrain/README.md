@@ -70,12 +70,17 @@ combined collision geometry. Each group declares:
 - `states` with the complete Cartesian product of the axes, in row-major
   order. Every entry indexes a row in `palette`, which contains one hex flag
   byte per cell for that pose combination.
+- Optional `geometry` with one `[walls, support]` pair per palette row. Each
+  entry contains the byte offset and length in the shared geometry file.
+  Store geometry that depends on multiple gates in these rows. Allow an empty
+  `cells` array for a group that only changes geometry.
 
 Neither the order of activation nor the playback speed of one gate determines
 the other gate's pose. The client applies the group to the grid used by path
 queries after updating the member animations. The managed server derives the
 same pose indices from its clock and can start multiple gates atomically with
-`ChangeGates`. Keep each gate's wall and support geometry in its own frames.
+`ChangeGates`. Keep geometry that depends on a single gate in that gate's
+frames. Include all replaced geometry in the scene's static removal list.
 An animated gate that uses the older binary `switch` format cannot also be a
 member of an overlap group.
 
