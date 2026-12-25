@@ -86,6 +86,8 @@ struct Emitter {
     #[serde(default)]
     limit: usize,
     #[serde(default)]
+    prewarm: f32,
+    #[serde(default)]
     alpha: Vec<(f32, f32)>,
     #[serde(default)]
     scale: Vec<Key<1>>,
@@ -165,6 +167,9 @@ impl Sources {
             if src.node >= count
                 || src.colors.is_empty()
                 || src.legacy.is_none() && src.rate[0] <= 0.
+                || !src.prewarm.is_finite() || src.prewarm < 0.
+                || src.prewarm > 0. && (src.legacy.is_some()
+                    || src.rate.iter().any(|rate| !rate.is_finite() || *rate <= 0. || f64::from(*rate) * f64::from(src.prewarm) > 65_536.))
                 || !src.life.iter().all(|n| n.is_finite()) || src.life[0] < 0.
                 || src.life[0] == 0. && (src.legacy.is_none() || src.life[1] <= 0.)
                 || !src.damping.is_finite() || src.damping <= 0.
@@ -387,7 +392,29 @@ fn blend<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(k
 }
 
 impl Cloud {
+    fn warm(&mut self, frame: Affine3A) {
+        let src = &self.source;
+        let duration = f64::from(src.prewarm);
+        let mut birth = 0.;
+        // 按发射顺序清理到期粒子，使预热期间也遵守发射器容量。
+        while birth < duration {
+            self.particles.retain(|p| f64::from(p.age) + birth < f64::from(p.life));
+            if src.limit == 0 || self.particles.len() < src.limit {
+                self.particles.push(src.birth(&mut self.seed, frame, Vec3::ZERO, 0., -(birth as f32)));
+            }
+            birth += f64::from(self.seed.range(src.rate)).recip();
+        }
+        self.particles.retain_mut(|p| {
+            p.age += src.prewarm;
+            p.age < p.life
+        });
+        self.delay = (birth - duration) as f32;
+    }
+
     fn advance(&mut self, global: &GlobalTransform, delta: f64) {
+        if self.last.is_none() && self.source.prewarm > 0. {
+            self.warm(global.affine());
+        }
         let Cloud { source: src, particles, seed, delay, fired, last, time: playback } = self;
         let first = last.is_none();
         let step = playback.advance(delta);
@@ -614,6 +641,37 @@ mod tests {
             c.advance(&GlobalTransform::IDENTITY, 1. / 64.);
         }
         assert_eq!(c.particles.len(), 8);
+    }
+
+    #[test]
+    fn continuous_prewarm_uses_the_same_emission_phase_and_capacity() {
+        let mut warmed = emitter();
+        warmed.legacy = None;
+        warmed.rate = [8., 8.];
+        warmed.life = [0.390625, 0.390625];
+        warmed.limit = 2;
+        warmed.prewarm = 1.;
+        let source = Arc::new(warmed);
+        let mut warm = cloud(source.clone());
+        let frame = GlobalTransform::IDENTITY;
+        let mut regular = emitter();
+        regular.legacy = None;
+        regular.rate = source.rate;
+        regular.life = source.life;
+        regular.limit = source.limit;
+        let mut cold = cloud(Arc::new(regular));
+        // 细分帧以免普通路径在一次更新内先清理、再发射时跨过粒子到期点。
+        let step = 1. / 128.;
+        for _ in 0..128 {
+            cold.advance(&frame, step);
+        }
+        for _ in 0..128 {
+            warm.advance(&frame, step);
+            cold.advance(&frame, step);
+            let ages = |cloud: &Cloud| cloud.particles.iter().map(|p| p.age).collect::<Vec<_>>();
+            assert_eq!(ages(&warm), ages(&cold));
+            assert_eq!(warm.seed.0, cold.seed.0);
+        }
     }
 
     #[test]

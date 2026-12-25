@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_fx = "0.1.4"
+bevy_mmo_fx = "0.1.5"
 ```
 
 ## Shader paths
@@ -51,3 +51,5 @@ A mesh can supply the spawn position and normal while a legacy animator drives e
 Mesh tracks accept four optional component curves in `tint_axes` (RGBA) and two in `offset_axes` (UV). Empty axes retain their material values. Use either `offset_axes` or the existing `u` and `v` tracks. Each instance keeps its own clock and material.
 
 Legacy emitters accept `minSize` and `maxSize` property curves sampled at birth, a `world_orbit` axis vector in radians per second, and `integrate_rate` for animated ellipsoid rates starting at zero. Mesh mode 4 aligns particles to the ground. The glow shader supports additive particles and screen blending (One, OneMinusSrcColor) with either vertex opacity or texture coverage alone. Applications shipping a private shader directory should update `prefab_glow.wesl` together with the crate.
+
+Continuous emitters accept an optional `prewarm` duration in seconds. The first update emits particles over that interval at the initial transform, applying the normal lifetime and capacity rules. Playback then starts with the resulting particles and emission phase. Omitted or zero duration retains a cold start. A positive duration requires finite positive rates and can schedule up to 65,536 emissions at the maximum rate.
