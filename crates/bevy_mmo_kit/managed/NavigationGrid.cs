@@ -41,11 +41,17 @@ internal sealed partial class Navigation {
         if (table == null) return;
         var used = new System.Collections.Generic.HashSet<int>();
         foreach (var track in table.Tracks)
-            for (int i = 0; i < track.Cells.Length; i++) {
-                int cell = track.Cells[i];
-                if ((uint)cell >= data.Length - 8 || !used.Add(cell) || data[8 + cell] != track.Base[i])
-                    throw new InvalidDataException($"{path} 机关 {track.Index} 与原始阻挡不符，格 {cell}");
+            ValidateCells($"机关 {track.Index}", track.Cells, track.Base);
+        foreach (var group in table.Overlaps)
+            ValidateCells($"组合机关 {string.Join(",", group.Tracks)}", group.Cells, group.Base);
+
+        void ValidateCells(string name, int[] cells, byte[] baseline) {
+            for (int i = 0; i < cells.Length; i++) {
+                int cell = cells[i];
+                if ((uint)cell >= data.Length - 8 || !used.Add(cell) || data[8 + cell] != baseline[i])
+                    throw new InvalidDataException($"{path} {name} 与原始阻挡不符，格 {cell}");
             }
+        }
     }
 
     internal bool CanReach(float x, float y, float tx, float ty, bool npc = false) =>
@@ -61,8 +67,11 @@ internal sealed partial class Navigation {
     internal int Map => map;
     internal sealed class GateTable {
         internal readonly record struct Track(int Index, int[] Cells, byte[] Base, byte[][] Open, byte[][] Close,
-            int Switch, byte[][] CombinedOpen, byte[][] CombinedClose);
+            int Switch, byte[][] CombinedOpen, byte[][] CombinedClose, bool Grouped);
+        internal readonly record struct Overlap(int[] Tracks, int[] Cells, byte[] Base, int[][] Axes,
+            int[] Widths, int[] States, byte[][] Palette);
         internal readonly Track[] Tracks;
+        internal readonly Overlap[] Overlaps;
         internal readonly int Fps;
 
         internal GateTable(string path, int count) {
@@ -72,16 +81,18 @@ internal sealed partial class Navigation {
             var gates = root.GetProperty("gates");
             if (Fps <= 0 || Fps > 240 || gates.GetArrayLength() != count)
                 throw new InvalidDataException($"{path} 机关数或帧率无效");
+            var groups = root.TryGetProperty("overlaps", out var grouped) ? grouped.EnumerateArray().ToArray() : [];
+            var participants = groups.SelectMany(g => g.GetProperty("tracks").Deserialize<int[]>()).ToHashSet();
             Tracks = new Track[count];
             foreach (var gate in gates.EnumerateArray()) {
                 int i = gate.GetProperty("index").GetInt32();
                 if ((uint)i >= count || Tracks[i].Cells != null)
                     throw new InvalidDataException($"{path} 机关编号重复或越界 {i}");
                 int[] cells = gate.GetProperty("cells").Deserialize<int[]>();
-                bool geometryOnly = cells.Length == 0 && gate.TryGetProperty("extra_objects", out var parts) && parts.GetArrayLength() > 0;
+                bool geometryOnly = gate.TryGetProperty("extra_objects", out var parts) && parts.GetArrayLength() > 0;
                 byte[] Decode(JsonElement e) {
                     byte[] result = Convert.FromHexString(e.GetString());
-                    if (result.Length != cells.Length || (result.Length == 0 && !geometryOnly))
+                    if (result.Length != cells.Length || (result.Length == 0 && !geometryOnly && !participants.Contains(i)))
                         throw new InvalidDataException($"{path} 机关 {i} 通行格数不符");
                     return result;
                 }
@@ -100,7 +111,41 @@ internal sealed partial class Navigation {
                     }).ToArray();
                 }
                 Tracks[i] = new Track(i, cells, Decode(gate.GetProperty("base")), Clip("open"), Clip("close"),
-                    control, control >= 0 ? Clip("open", true) : null, control >= 0 ? Clip("close", true) : null);
+                    control, control >= 0 ? Clip("open", true) : null, control >= 0 ? Clip("close", true) : null,
+                    participants.Contains(i));
+            }
+            Overlaps = groups.Select(ReadOverlap).ToArray();
+
+            Overlap ReadOverlap(JsonElement group) {
+                int[] members = group.GetProperty("tracks").Deserialize<int[]>();
+                int[] cells = group.GetProperty("cells").Deserialize<int[]>();
+                byte[] baseline = Convert.FromHexString(group.GetProperty("base").GetString());
+                int[][] axes = group.GetProperty("axes").Deserialize<int[][]>();
+                int[] states = group.GetProperty("states").Deserialize<int[]>();
+                byte[][] palette = group.GetProperty("palette").EnumerateArray()
+                    .Select(row => Convert.FromHexString(row.GetString())).ToArray();
+                InvalidDataException Invalid() =>
+                    new($"{path} 组合机关 {string.Join(",", members)} 的通行格或状态表无效");
+                if (members.Length < 2 || members.Length != axes.Length || cells.Length == 0 || cells.Length != baseline.Length ||
+                    palette.Any(frame => frame.Length != cells.Length) || states.Any(index => (uint)index >= palette.Length))
+                    throw Invalid();
+                int[] widths = new int[members.Length];
+                int size = 1;
+                for (int i = 0; i < members.Length; i++) {
+                    int member = members[i];
+                    if ((uint)member >= count || i > 0 && members[i - 1] >= member) throw Invalid();
+                    var track = Tracks[member];
+                    var axis = axes[i];
+                    if (track.Switch >= 0 || axis.Length != track.Open.Length + track.Close.Length ||
+                        axis.Any(value => (uint)value >= axis.Length)) throw Invalid();
+                    int width = axis.Max() + 1;
+                    if (axis.Distinct().Count() != width || size > states.Length / width) throw Invalid();
+                    widths[i] = width;
+                    size *= width;
+                }
+                if (size != states.Length)
+                    throw Invalid();
+                return new Overlap(members, cells, baseline, axes, widths, states, palette);
             }
         }
     }
@@ -113,16 +158,18 @@ internal sealed partial class Navigation {
         internal int Frame = -1;
         internal long? Started;
 
-        internal void Apply(byte[] grid, int frame) {
-            if (Frame == frame) return;
+        internal bool Apply(byte[] grid, int frame) {
+            if (Frame == frame) return false;
             byte[] flags = Frames[frame];
             for (int j = 0; j < flags.Length; ++j) grid[8 + Track.Cells[j]] = flags[j];
             Frame = frame;
+            return true;
         }
     }
 
     readonly GateTable table;
     readonly Playback[] active;
+    readonly int[] overlapStates;
     readonly Func<long> clock;
 
     Navigation(Navigation source, Func<long> now) {
@@ -131,44 +178,76 @@ internal sealed partial class Navigation {
         clock = now;
         active = table.Tracks.Select(t => new Playback(t)).ToArray();
         foreach (var p in active) p.Apply(data, p.Frames.Length - 1);
+        overlapStates = table.Overlaps.Length == 0 ? [] : new int[table.Overlaps.Length];
+        if (overlapStates.Length > 0) {
+            Array.Fill(overlapStates, -1);
+            ApplyOverlaps();
+        }
     }
 
     internal Navigation Instance(Func<long> now = null) =>
         table == null ? this : new Navigation(this, now ?? (() => Environment.TickCount64));
 
     void UpdateFrames(long now) {
+        bool changed = false;
         foreach (var p in active) {
             if (p.Started is not long start) continue;
             int last = p.Frames.Length - 1;
             int frame = (int)Math.Min(last, Math.Max(0, now - start) * table.Fps / 1000);
-            p.Apply(data, frame);
+            changed |= p.Apply(data, frame) && p.Track.Grouped;
             if (frame == last) p.Started = null;
+        }
+        if (changed) ApplyOverlaps();
+    }
+
+    void ApplyOverlaps() {
+        for (int i = 0; i < table.Overlaps.Length; i++) {
+            var group = table.Overlaps[i];
+            int index = 0;
+            for (int j = 0; j < group.Tracks.Length; j++) {
+                var track = active[group.Tracks[j]];
+                int frame = track.Frame + (track.Opening ? track.Track.Close.Length : 0);
+                index = index * group.Widths[j] + group.Axes[j][frame];
+            }
+            int state = group.States[index];
+            if (overlapStates[i] == state) continue;
+            var flags = group.Palette[state];
+            for (int j = 0; j < flags.Length; j++) data[8 + group.Cells[j]] = flags[j];
+            overlapStates[i] = state;
         }
     }
 
-    internal void ChangeGate(int index, int value) {
-        if (active == null || index < 0) return;
+    internal void ChangeGate(int index, int value) => ChangeGates([(index, value)]);
+
+    internal void ChangeGates(ReadOnlySpan<(int Index, int Value)> changes) {
+        if (active == null || changes.IsEmpty) return;
         lock (active) {
             long now = clock();
             UpdateFrames(now);
-            if (index >= active.Length) {
-                foreach (var gate in active) {
-                    if (gate.Track.Switch != index || gate.Enabled == (value == 1)) continue;
-                    // 按当前帧切换组合碰撞，不重置正在播放或已经暂停的主轨。
-                    gate.Enabled = value == 1;
-                    int frame = gate.Frame;
-                    gate.Frame = -1;
-                    gate.Apply(data, frame);
+            bool grouped = false;
+            foreach (var (index, value) in changes) {
+                if (index < 0) continue;
+                if (index >= active.Length) {
+                    foreach (var gate in active) {
+                        if (gate.Track.Switch != index || gate.Enabled == (value == 1)) continue;
+                        // 按当前帧切换组合碰撞，不重置正在播放或已经暂停的主轨。
+                        gate.Enabled = value == 1;
+                        int frame = gate.Frame;
+                        gate.Frame = -1;
+                        gate.Apply(data, frame);
+                    }
+                    continue;
                 }
-                return;
+                var p = active[index];
+                if (p.Track.Cells.Length == 0 && !p.Track.Grouped) continue;
+                if (value == 3) { p.Started = null; continue; }
+                p.Started = now;
+                p.Opening = value == 1;
+                p.Frame = -1;
+                p.Apply(data, 0);
+                grouped |= p.Track.Grouped;
             }
-            var p = active[index];
-            if (p.Track.Cells.Length == 0) return;
-            if (value == 3) { p.Started = null; return; }
-            p.Started = now;
-            p.Opening = value == 1;
-            p.Frame = -1;
-            p.Apply(data, 0);
+            if (grouped) ApplyOverlaps();
         }
     }
 

@@ -78,6 +78,88 @@ struct Gate {
     layer: Models,
 }
 
+// 组合区独占一组格子。每条轴按关闭帧、开启帧的顺序映射到去重后的姿态，
+// 多轴按行主序查整组通行位，几何和显示仍由各自原动画驱动。
+#[derive(Deserialize)]
+struct Overlap {
+    tracks: Vec<usize>,
+    cells: Vec<usize>,
+    #[serde(deserialize_with = "flags")]
+    base: Vec<u8>,
+    axes: Vec<Vec<usize>>,
+    states: Vec<usize>,
+    palette: Vec<GridFrame>,
+    #[serde(skip)]
+    widths: Vec<usize>,
+    #[serde(skip)]
+    applied: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct GridFrame(#[serde(deserialize_with = "flags")] Vec<u8>);
+
+impl Overlap {
+    fn validate(&mut self, gates: &[Gate], grid: &[u8], cells: &mut HashSet<usize>) -> bool {
+        if self.tracks.len() < 2
+            || self.tracks.len() != self.axes.len()
+            || self.tracks.windows(2).any(|pair| pair[0] >= pair[1])
+            || self.cells.is_empty()
+            || !valid_cells(&self.cells, &self.base, grid, cells)
+            || self.palette.iter().any(|frame| frame.0.len() != self.cells.len())
+            || self.states.iter().any(|&state| state >= self.palette.len())
+        {
+            return false;
+        }
+        let mut length = 1_usize;
+        for (&track, axis) in self.tracks.iter().zip(&self.axes) {
+            let Some(gate) = gates.get(track) else { return false };
+            if gate.switch.is_some() || axis.len() != gate.close.len() + gate.open.len() {
+                return false;
+            }
+            let width = axis.iter().copied().max().and_then(|i| i.checked_add(1)).unwrap_or(0);
+            if width == 0 || width > axis.len() || axis.iter().copied().collect::<HashSet<_>>().len() != width {
+                return false;
+            }
+            let Some(next) = length.checked_mul(width) else { return false };
+            if next > self.states.len() {
+                return false;
+            }
+            self.widths.push(width);
+            length = next;
+        }
+        length == self.states.len()
+    }
+
+    fn apply(&mut self, gates: &[Gate], grid: &mut [u8]) -> bool {
+        let mut index = 0;
+        for ((&track, axis), &width) in self.tracks.iter().zip(&self.axes).zip(&self.widths) {
+            let gate = &gates[track];
+            let frame = gate.tick + if gate.opening { gate.close.len() } else { 0 };
+            index = index * width + axis[frame];
+        }
+        let state = self.states[index];
+        if self.applied == Some(state) {
+            return false;
+        }
+        self.applied = Some(state);
+        write_flags(&self.cells, &self.palette[state].0, grid)
+    }
+}
+
+fn valid_cells(cells: &[usize], base: &[u8], grid: &[u8], used: &mut HashSet<usize>) -> bool {
+    cells.len() == base.len()
+        && cells.iter().zip(base).all(|(&i, b)| used.insert(i) && grid.get(i) == Some(b))
+}
+
+fn write_flags(cells: &[usize], flags: &[u8], grid: &mut [u8]) -> bool {
+    let mut changed = false;
+    for (&i, &byte) in cells.iter().zip(flags) {
+        changed |= grid[i] != byte;
+        grid[i] = byte;
+    }
+    changed
+}
+
 impl Gate {
     fn frame(&self) -> &Frame {
         if self.opening { &self.open[self.tick] } else { &self.close[self.tick] }
@@ -108,6 +190,8 @@ pub struct Gates {
     fps: u32,
     remove: [Segment; 2],
     gates: Vec<Gate>,
+    #[serde(default)]
+    overlaps: Vec<Overlap>,
     #[serde(skip)]
     geometry: Vec<u8>,
 }
@@ -158,12 +242,8 @@ impl Gates {
         for (i, g) in doc.gates.iter_mut().enumerate() {
             if g.index != i
                 || std::iter::once(&g.object).chain(&g.extra_objects).any(|&object| !objects.insert(object))
-                || (g.cells.is_empty() && g.extra_objects.is_empty())
-                || g.cells.len() != g.base.len()
-                || g.cells
-                    .iter()
-                    .zip(&g.base)
-                    .any(|(&cell, flag)| !used.insert(cell) || blocking.raw[8..].get(cell) != Some(flag))
+                || (g.cells.is_empty() && g.extra_objects.is_empty() && !doc.overlaps.iter().any(|group| group.tracks.contains(&i)))
+                || !valid_cells(&g.cells, &g.base, &blocking.raw[8..], &mut used)
                 || g.open.len() < 2
                 || g.close.len() < 2
             {
@@ -189,6 +269,11 @@ impl Gates {
                 }
             }
             g.set(0, true);
+        }
+        for overlap in &mut doc.overlaps {
+            if !overlap.validate(&doc.gates, &blocking.raw[8..], &mut used) {
+                return Err(io::Error::other(format!("组合机关 {:?} 的通行格或状态表无效", overlap.tracks)));
+            }
         }
         strip::<36>(walls, doc.remove[0].read(&geometry, 36)?)?;
         strip::<44>(surfaces, doc.remove[1].read(&geometry, 44)?)?;
@@ -256,10 +341,7 @@ impl Gates {
         for g in &mut self.gates {
             if g.applied != Some((g.opening, g.tick, g.enabled)) {
                 let f = g.collision(g.opening, g.tick, g.enabled);
-                for (&i, &byte) in g.cells.iter().zip(&f.flags) {
-                    changed |= grid.raw[8 + i] != byte;
-                    grid.raw[8 + i] = byte;
-                }
+                changed |= write_flags(&g.cells, &f.flags, &mut grid.raw[8..]);
                 let previous = g.applied.map(|(open, i, on)| g.collision(open, i, on));
                 if previous.is_none_or(|p| p.walls != f.walls || p.support != f.support) {
                     changed = true;
@@ -272,6 +354,9 @@ impl Gates {
                 g.applied = Some((g.opening, g.tick, g.enabled));
             }
             models.add_layer(&g.layer)?;
+        }
+        for overlap in &mut self.overlaps {
+            changed |= overlap.apply(&self.gates, &mut grid.raw[8..]);
         }
         Ok(changed)
     }
@@ -355,5 +440,74 @@ mod tests {
             }
         }
         load(&old, &grid).unwrap();
+    }
+
+    fn overlap_scene() -> Value {
+        let frame = |x: i32| json!({
+            "flags":"", "walls":[0,0], "support":[0,0],
+            "transform":[1,0,0,x,0,1,0,0,0,0,1,0]
+        });
+        let gate = |index: usize| json!({
+            "index":index, "object":8 + index, "cells":[], "base":"",
+            "open":[frame(0),frame(1)], "close":[frame(1),frame(0)]
+        });
+        json!({
+            "fps":10, "remove":[[0,0],[0,0]], "gates":[gate(0),gate(1)],
+            "overlaps":[{
+                "tracks":[0,1], "cells":[0], "base":"00", "axes":[[1,0,0,1],[1,0,0,1]],
+                "states":[0,1,2,3], "palette":["00","01","02","07"]
+            }]
+        })
+    }
+
+    #[test]
+    fn overlapping_animations_follow_their_own_clocks() {
+        let (_, mut grid) = scene();
+        let doc = overlap_scene();
+        let mut gates = Gates::read(&serde_json::to_vec(&doc).unwrap(), vec![], &grid, &mut vec![], &mut vec![], 2).unwrap();
+        let mut models = Models::default();
+        let mut check = |gates: &mut Gates, expected, left, right| {
+            gates.apply(&mut grid, &mut models, [1,1]).unwrap();
+            assert_eq!(grid.raw[8], expected);
+            assert_eq!(gates.pose(8).unwrap().translation.x, left);
+            assert_eq!(gates.pose(9).unwrap().translation.x, right);
+            assert!(!gates.apply(&mut grid, &mut models, [1,1]).unwrap());
+        };
+        check(&mut gates, 0, 0., 0.);
+        gates.change(0, 1);
+        gates.advance(0.05);
+        gates.change(1, 1);
+        gates.advance(0.06);
+        check(&mut gates, 2, 1., 0.);
+        gates.change(0, 3);
+        gates.advance(0.05);
+        check(&mut gates, 7, 1., 1.);
+        gates.change(0, 0);
+        gates.advance(0.11);
+        check(&mut gates, 1, 0., 1.);
+        gates.enter(&[1, 1]);
+        check(&mut gates, 7, 1., 1.);
+        gates.enter(&[]);
+        check(&mut gates, 0, 0., 0.);
+    }
+
+    #[test]
+    fn overlap_rejects_bad_cells_indices_and_incomplete_pose_products() {
+        let (_, grid) = scene();
+        let doc = overlap_scene();
+        for (key, bad) in [
+            ("tracks", json!([1,0])), ("tracks", json!([0,2])), ("cells", json!([7])),
+            ("base", json!("ff")), ("axes", json!([[1,0],[1,0,0,1]])),
+            ("axes", json!([[2,0,0,2],[1,0,0,1]])), ("states", json!([0,1,2])),
+            ("states", json!([0,1,2,4])), ("palette", json!(["00","01","02","0700"])),
+        ] {
+            let mut test = doc.clone();
+            test["overlaps"][0][key] = bad;
+            assert!(Gates::read(&serde_json::to_vec(&test).unwrap(), vec![], &grid, &mut vec![], &mut vec![], 2).is_err(), "{key}");
+        }
+        let mut test = doc;
+        let duplicate = test["overlaps"][0].clone();
+        test["overlaps"].as_array_mut().unwrap().push(duplicate);
+        assert!(Gates::read(&serde_json::to_vec(&test).unwrap(), vec![], &grid, &mut vec![], &mut vec![], 2).is_err());
     }
 }

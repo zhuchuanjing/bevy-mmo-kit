@@ -56,6 +56,29 @@ Each primary gate still owns a disjoint set of cells. Include all cells
 that change in either configuration. Bake the static geometry removal list
 over both configurations. Existing gates omit both optional fields.
 
+### Overlapping gate animations
+
+Leave independent cells in their own gates. Move each shared cell into exactly
+one optional top-level `overlaps` group and bake its flags against the actual
+combined collision geometry. Each group declares:
+
+- `tracks` with two or more distinct, ascending gate indices.
+- `cells` and the corresponding hex `base` bytes from the scene's static grid.
+- One `axes` array per track, with one zero-based pose index for every close
+  frame followed by every open frame. Frames that affect the group identically
+  can share a pose index. Each axis uses contiguous indices starting at zero.
+- `states` with the complete Cartesian product of the axes, in row-major
+  order. Every entry indexes a row in `palette`, which contains one hex flag
+  byte per cell for that pose combination.
+
+Neither the order of activation nor the playback speed of one gate determines
+the other gate's pose. The client applies the group to the grid used by path
+queries after updating the member animations. The managed server derives the
+same pose indices from its clock and can start multiple gates atomically with
+`ChangeGates`. Keep each gate's wall and support geometry in its own frames.
+An animated gate that uses the older binary `switch` format cannot also be a
+member of an overlap group.
+
 ## Route replay
 
 Run `cargo run --release -p bevy_mmo_terrain --example route_replay -- queries.txt paths.bin 5` with one request per line. Separate these eight fields with spaces.
