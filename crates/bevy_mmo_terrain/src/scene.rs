@@ -427,7 +427,10 @@ pub fn spawn_props_with_batching(
             mesh.generate_tangents().expect("水面缺少有效 UV 或法线");
             let mut water = b.water.clone().unwrap_or_else(|| panic!("{} 贴图 {} 的水面缺少水材质参数，请重新转换地图", props.name, b.texture));
             water.texture = b.texture;
-            commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), water, NotShadowCaster));
+            let mut entity = commands.spawn((Landscape, Mesh3d(meshes.add(mesh)), water, NotShadowCaster));
+            if let Some(object) = b.moving_gate {
+                entity.insert(MovingGate(object));
+            }
             continue;
         }
         let cutoff = b.cutoff.unwrap_or(DEFAULT_CUTOFF);

@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_render"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Post processing, volumetric fog, SSAO, water reflection and offscreen capture."
 license = "MIT OR Apache-2.0"
@@ -18,6 +18,6 @@ webgpu-web = ["bevy/webgpu"]
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_shader", "bevy_post_process", "bevy_anti_alias", "bevy_camera", "bevy_light", "bevy_mesh", "bevy_winit", "bevy_ui", "bevy_text", "picking", "ktx2", "png", "zstd_rust"] }
 bevy_mmo_camera = { version = "0.1.0", path = "../bevy_mmo_camera" }
 bevy_mmo_environment = { version = "0.1.0", path = "../bevy_mmo_environment" }
-bevy_mmo_terrain = { version = "0.1.0", path = "../bevy_mmo_terrain" }
+bevy_mmo_terrain = { version = "0.1.23", path = "../bevy_mmo_terrain" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

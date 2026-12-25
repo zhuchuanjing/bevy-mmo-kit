@@ -130,6 +130,10 @@ impl Material for Water {
 // 卧龙村有六处水面。靠近村口的一段水渠带有坡度，不能只取 Y 坐标。
 #[derive(Component)]
 pub struct Mirror {
+    surface: Entity,
+    surface_pose: Mat4,
+    pose_changed: bool,
+    local_triangles: Option<Vec<[Vec3; 3]>>,
     plane: Vec4,
     curved: bool,
     triangles: Vec<[Vec3; 3]>,
@@ -204,6 +208,28 @@ fn plane_of(triangles: &[[Vec3; 3]]) -> Vec4 {
 }
 
 impl Mirror {
+    /// 水面网格实体。调用方可用它查找当前帧的场景机关姿态。
+    pub fn surface(&self) -> Entity {
+        self.surface
+    }
+
+    /// 在 `sync` 前传入水面本帧使用的完整仿射变换。
+    /// 倒影边界、裁剪面和涉水判定从同一份网格计算。
+    pub fn set_surface_pose(&mut self, pose: Mat4) -> bool {
+        if self.surface_pose == pose {
+            return false;
+        }
+        let original = self.local_triangles.get_or_insert_with(|| self.triangles.clone());
+        for (current, original) in self.triangles.iter_mut().zip(original) {
+            *current = original.map(|p| pose.transform_point3(p));
+        }
+        self.plane = plane_of(&self.triangles);
+        self.curved = self.triangles.iter().flatten().any(|v| self.plane.dot(v.extend(1.)).abs() >= 0.01);
+        self.surface_pose = pose;
+        self.pose_changed = true;
+        true
+    }
+
     // 陈留河床随山势变化。按相机附近河面三角形面积和距离拟合局部切面，
     // 原共面河道仍使用精确平面，所有岸线和波浪沿原网格渲染。
     fn tangent_plane(&self, eye: Vec3) -> Vec4 {
@@ -403,7 +429,10 @@ pub fn prepare(
             marker.clone(),
             EnvironmentView,
             Name::new(format!("水面反射 {}", i + 1)),
-            Mirror { plane, curved, triangles, water, size, wave, slot: 2 * i, in_view: false, view_start: 0 },
+            Mirror {
+                surface: entity, surface_pose: Mat4::IDENTITY, pose_changed: false, local_triangles: None,
+                plane, curved, triangles, water, size, wave, slot: 2 * i, in_view: false, view_start: 0,
+            },
             Camera3d::default(),
             Camera { order: -1 - i as isize, is_active: false, invert_culling: true, clear_color: view.clear_color.clone(), ..default() },
             RenderTarget::Image(target.into()),
@@ -463,18 +492,19 @@ pub fn sync<F: QueryFilter>(
     let now = view.time.elapsed_secs();
     let view_changed = view.changed || view.settings_changed || state.previous_size != size;
     state.previous_size = size;
-    let visible = view_changed.then(|| {
-        let Projection::Perspective(projection) = lens else { panic!("水面反射需要透视主摄像机") };
-        let frustum = projection.compute_frustum(&GlobalTransform::from(*eye));
-        (projection, frustum, view.enabled)
-    });
+    let mut camera_geometry = None;
     for (mut mirror, mut cam, mut target, mut proj, mut transform) in mirrors.iter_mut() {
-        if let Some((projection, frustum, enabled)) = &visible {
+        if view_changed || mirror.pose_changed {
+            let (projection, frustum) = &*camera_geometry.get_or_insert_with(|| {
+                let Projection::Perspective(projection) = lens else { panic!("水面反射需要透视主摄像机") };
+                (projection, projection.compute_frustum(&GlobalTransform::from(*eye)))
+            });
+            mirror.pose_changed = false;
             if view.settings_changed {
                 let mut water = waters.get_mut(&mirror.water).unwrap();
-                water.params[10].z = if *enabled { 1. } else { 0. };
+                water.params[10].z = if view.enabled { 1. } else { 0. };
             }
-            let visible = *enabled && mirror.visible(frustum, eye.translation, view.field.as_ref());
+            let visible = view.enabled && mirror.visible(frustum, eye.translation, view.field.as_ref());
             mirror.in_view = visible;
             mirror.view_start = view.frame;
             if visible {
@@ -599,5 +629,31 @@ mod tests {
         assert_eq!(mirror_size(UVec2::new(1920, 1080)), UVec2::new(960, 540));
         assert_eq!(mirror_size(UVec2::new(1, 1)), UVec2::ONE);
         assert_eq!(mirror_size(UVec2::ZERO), UVec2::ONE);
+    }
+
+    #[test]
+    fn moved_mesh_updates_reflection_and_clip_from_the_same_pose() {
+        let original = [Vec3::ZERO, Vec3::X * 4., -Vec3::Z * 4.];
+        let mut surface = Mirror {
+            surface: Entity::PLACEHOLDER, surface_pose: Mat4::IDENTITY, pose_changed: false,
+            local_triangles: None, plane: plane_of(&[original]), curved: false, triangles: vec![original],
+            wave: 0., size: UVec2::ONE, water: Handle::default(), slot: 0, in_view: false, view_start: 0,
+        };
+        let pose = Mat4::from_translation(Vec3::new(7., 3., -4.)) * Mat4::from_rotation_x(0.16);
+        assert!(surface.set_surface_pose(pose));
+        assert!(surface.pose_changed);
+        assert_eq!(surface.triangles[0], original.map(|p| pose.transform_point3(p)));
+        let point = pose.transform_point3(Vec3::new(1., 0., -1.));
+        let normal = surface.plane.truncate();
+        let eye = Transform::from_xyz(9., 7., 2.).looking_at(point, Vec3::Y);
+        let lens = PerspectiveProjection::default();
+        let (reflected, oblique) = reflected_view(&eye, &lens, surface.plane);
+        let clip = oblique.get_clip_from_view() * reflected.to_matrix().inverse();
+        assert!((clip.project_point3(point).z - 1.).abs() < 1e-4);
+        assert!(clip.project_point3(point - normal * 0.2).z > 1.);
+        assert!((0. .. 1.).contains(&clip.project_point3(point + normal * 0.2).z));
+        assert!(!surface.set_surface_pose(pose));
+        assert!(surface.set_surface_pose(Mat4::IDENTITY));
+        assert_eq!(surface.triangles[0], original);
     }
 }
