@@ -4,7 +4,50 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, VertexAttributeValues as Values},
     prelude::*,
+    tasks::{ComputeTaskPool, ParallelSlice, TaskPool},
 };
+
+fn mesh_pool(shared: &TaskPool, jobs: usize) -> &TaskPool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use bevy::tasks::TaskPoolBuilder;
+        use std::sync::OnceLock;
+
+        static WORKERS: OnceLock<usize> = OnceLock::new();
+        static POOL: OnceLock<TaskPool> = OnceLock::new();
+        // 批量网格与 ECS 的短任务对线程数的需求不同。为渲染线程和并开的客户端保留一半调度余量。
+        let workers = *WORKERS.get_or_init(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2))
+        });
+        if workers >= 2 * shared.thread_num() && jobs >= 2 * workers {
+            return POOL.get_or_init(|| {
+                info!("批量网格计算使用 {workers} 个工作线程");
+                TaskPoolBuilder::new().num_threads(workers).thread_name("Mesh Compute".into()).build()
+            });
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = jobs;
+    shared
+}
+
+// 分配和回收实体仍由调用者按顺序提交。只有互不依赖的网格计算分发到线程池。
+pub(super) fn map_jobs<T: Sync, R: Send + 'static>(
+    jobs: &[T],
+    build: impl Fn(&T) -> R + Send + Sync,
+) -> Vec<R> {
+    if jobs.len() > 1 && let Some(shared) = ComputeTaskPool::try_get() {
+        let pool = mesh_pool(shared, jobs.len());
+        if pool.thread_num() > 1 {
+            // 分区的顶点数差异较大。多留一批任务，让空闲工作线程接手剩余分区。
+            let batch = jobs.len().div_ceil(2 * pool.thread_num());
+            return jobs.par_chunk_map(pool, batch, |_, chunk| {
+                chunk.iter().map(&build).collect::<Vec<_>>()
+            }).into_iter().flatten().collect();
+        }
+    }
+    jobs.iter().map(build).collect()
+}
 
 pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] {
     let Ok(Values::Float32x3(pos)) = mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) else { return [None, None] };

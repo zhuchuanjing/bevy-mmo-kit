@@ -182,6 +182,11 @@ type Materials<'a> = (
     Option<&'a MeshMaterial3d<Surface>>,
 );
 
+enum DetailSource {
+    Cached(Arc<Levels>),
+    Build(usize),
+}
+
 fn prepare(
     mut commands: Commands,
     meshes: Res<Assets<Mesh>>,
@@ -195,6 +200,9 @@ fn prepare(
         return;
     }
     shared.retain(|_, entry| entry.strong_count() > 0);
+    let mut jobs = Vec::new();
+    let mut actor_jobs = HashMap::new();
+    let mut pending = Vec::new();
     for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, (ground, extended, grass, surface)) in &added {
         let kind = if landscape {
             if ground.is_some() || extended.is_some() {
@@ -215,20 +223,35 @@ fn prepare(
         } else {
             continue;
         };
-        let levels = if let Some(levels) = shared.get(&mesh.id()).and_then(Weak::upgrade) {
-            levels
+        let source = if kind == Kind::Actor
+            && let Some(levels) = shared.get(&mesh.id()).and_then(Weak::upgrade)
+        {
+            DetailSource::Cached(levels)
+        } else if kind == Kind::Actor && let Some(&index) = actor_jobs.get(&mesh.id()) {
+            DetailSource::Build(index)
         } else {
             let Some(original) = meshes.get(mesh.id()) else { continue };
-            let Some(bounds) = original.get_aabb() else { continue };
-            let [mid, far] = geometry::levels(original, kind, 2. * bounds.half_extents.max_element());
-            if mid.is_none() && far.is_none() {
-                continue;
+            let index = jobs.len();
+            jobs.push((&mesh.0, kind, original));
+            if kind == Kind::Actor {
+                actor_jobs.insert(mesh.id(), index);
             }
-            let medium = mid.as_ref().map_or_else(|| mesh.0.clone(), |_| meshes.reserve_handle());
+            DetailSource::Build(index)
+        };
+        pending.push((id, skin, dynamic_bounds, unlit, source));
+    }
+    let results = geometry::map_jobs(&jobs, |&(_, kind, original)| {
+        let bounds = original.get_aabb()?;
+        let levels = geometry::levels(original, kind, 2. * bounds.half_extents.max_element());
+        levels.iter().any(Option::is_some).then_some((bounds, levels))
+    });
+    let built: Vec<_> = jobs.into_iter().zip(results).map(|((mesh, kind, _), result)| {
+        result.map(|(bounds, [mid, far])| {
+            let medium = mid.as_ref().map_or_else(|| mesh.clone(), |_| meshes.reserve_handle());
             let distant = far.as_ref().map_or_else(|| medium.clone(), |_| meshes.reserve_handle());
             let levels = Arc::new(Levels {
                 kind,
-                mesh: [mesh.0.clone(), medium, distant],
+                mesh: [mesh.clone(), medium, distant],
                 pending: Mutex::new([mid, far]),
                 center: bounds.center.into(),
                 half: bounds.half_extents.into(),
@@ -237,6 +260,15 @@ fn prepare(
                 shared.insert(mesh.id(), Arc::downgrade(&levels));
             }
             levels
+        })
+    }).collect();
+    for (id, skin, dynamic_bounds, unlit, source) in pending {
+        let levels = match source {
+            DetailSource::Cached(levels) => levels,
+            DetailSource::Build(index) => {
+                let Some(levels) = &built[index] else { continue };
+                levels.clone()
+            }
         };
         // 细节档共用原始边界，低模上传后不再依赖主世界的顶点资产。
         commands.entity(id).insert((levels.bounds(), NoAutoAabb));
@@ -564,11 +596,18 @@ mod tests {
         app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, prepare);
         let world = app.world_mut();
         let mesh = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().subdivisions(15).build());
+        let other = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().subdivisions(13).build());
+        let shared_part = world.spawn((ActorMesh, Mesh3d(mesh.clone()), MeshMaterial3d::<Surface>::default())).id();
         let part = world.spawn((ActorMesh, Mesh3d(mesh), MeshMaterial3d::<Surface>::default())).id();
+        let other_part = world.spawn((ActorMesh, Mesh3d(other), MeshMaterial3d::<Surface>::default())).id();
         app.update();
         let detail = app.world().get::<Detail>(part).expect("刚性角色分件没有接入 LOD");
         assert_eq!(detail.levels.kind, Kind::Actor);
         assert_ne!(detail.levels.mesh[0], detail.levels.mesh[2]);
+        let shared = app.world().get::<Detail>(shared_part).unwrap();
+        let other = app.world().get::<Detail>(other_part).unwrap();
+        assert!(Arc::ptr_eq(&detail.levels, &shared.levels));
+        assert!(!Arc::ptr_eq(&detail.levels, &other.levels));
     }
 
     #[test]
