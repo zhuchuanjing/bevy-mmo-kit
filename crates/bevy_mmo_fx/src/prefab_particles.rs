@@ -81,6 +81,8 @@ struct Emitter {
     shape: i32,
     #[serde(default)]
     radius: f32,
+    #[serde(default)]
+    random_direction: bool,
     #[serde(rename = "box", default)]
     extent: Vec3,
     #[serde(default)]
@@ -178,7 +180,9 @@ impl Sources {
                     .mesh
                     .as_ref()
                     .is_some_and(|mesh| !mesh.valid())
-                || src.mesh.is_none() && !matches!(src.shape, -1 | 2 | 5)
+                || src.mesh.is_none() && !matches!(src.shape, -1 | 0 | 2 | 5)
+                || src.shape == 0 && (!src.radius.is_finite() || src.radius < 0.)
+                || src.random_direction && (src.shape != 0 || src.mesh.is_some() || src.legacy.is_some())
             {
                 return Err(format!("粒子节点 {} 形状、网格或发射参数错误", src.node));
             }
@@ -344,6 +348,16 @@ impl Emitter {
             (q * old.radius, Vec3::ZERO)
         } else {
             match self.shape {
+                0 => {
+                    let mut direction = || {
+                        let z = rng.next() * 2. - 1.;
+                        let xy = Vec2::from_angle(rng.next() * std::f32::consts::TAU) * (1. - z * z).sqrt();
+                        xy.extend(z)
+                    };
+                    let radial = direction();
+                    let initial = if self.random_direction { direction() } else { radial };
+                    (radial * self.radius * rng.next().cbrt(), initial)
+                }
                 5 => (rng.xyz() * self.extent * 0.5, Vec3::Z),
                 2 => {
                     let z = rng.next();
@@ -641,6 +655,33 @@ mod tests {
             c.advance(&GlobalTransform::IDENTITY, 1. / 64.);
         }
         assert_eq!(c.particles.len(), 8);
+    }
+
+    #[test]
+    fn sphere_samples_volume_with_optional_independent_direction() {
+        let mut src = emitter();
+        src.legacy = None;
+        src.mesh = None;
+        src.shape = 0;
+        src.radius = 1.;
+        let mut seed = Seed(6);
+        for _ in 0..32 {
+            let p = src.birth(&mut seed, Affine3A::IDENTITY, Vec3::ZERO, 0., 0.);
+            assert!(p.origin.normalize().dot(p.velocity.normalize()) > 0.9999);
+        }
+        src.random_direction = true;
+        let mut radial_sum = 0.;
+        let mut outward = 0;
+        let mut below = 0;
+        for _ in 0..4096 {
+            let p = src.birth(&mut seed, Affine3A::IDENTITY, Vec3::ZERO, 0., 0.);
+            assert!(p.origin.length() <= 1.000001 && (p.velocity.length() - 2.).abs() < 1e-5);
+            radial_sum += p.origin.length().powi(3);
+            outward += u32::from(p.origin.dot(p.velocity) > 0.);
+            below += u32::from(p.origin.z < 0.);
+        }
+        assert!((0.47..0.53).contains(&(radial_sum / 4096.)));
+        assert!((1800..2300).contains(&outward) && (1800..2300).contains(&below));
     }
 
     #[test]
