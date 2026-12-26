@@ -44,6 +44,19 @@ async function test(browser) {
     assert.equal(await paste("输入"), true);
     assert.deepEqual(await read(8, 2, false), ["paste", "输入"]);
     await read();
+    await page.evaluate(() => document.activeElement.blur());
+    await read(0);
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "CANVAS");
+    await read();
+    await page.evaluate(() => {
+        const button = document.createElement("button");
+        document.body.append(button);
+        button.focus();
+    });
+    await read(0);
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "BUTTON");
+    await page.evaluate(() => document.querySelector("canvas").focus());
+    await read();
     await paste("离开");
     await page.evaluate(() => dispatchEvent(new Event("pagehide")));
     assert.equal(await read(), undefined);
@@ -99,7 +112,12 @@ async function testTouchPassword(browser) {
             ["paste", "sample", "backspace", ""]);
         assert.equal(await proxy.inputValue(), "");
         await page.evaluate(() => window.read(0, 0, 0, 0, false));
-        assert.equal(await proxy.evaluate(input => input === document.activeElement), false);
+        assert.equal(await page.evaluate(() => document.activeElement.tagName), "CANVAS");
+        await page.evaluate(() => {
+            read(9, 0, 0, 1, true);
+            window.dispatchEvent(new Event("pagehide"));
+        });
+        assert.notEqual(await page.evaluate(() => document.activeElement.tagName), "CANVAS");
     } finally {
         await page.close();
     }

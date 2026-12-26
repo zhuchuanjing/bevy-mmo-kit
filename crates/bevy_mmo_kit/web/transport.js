@@ -122,6 +122,14 @@ export function createTextInput(canvas, displayScale = () => 1) {
     const touch = globalThis.matchMedia?.("(hover: none), (pointer: coarse)").matches ?? false;
     let useProxy = touch || !globalThis.EditContext;
 
+    // 退出文字编辑时浏览器可能把焦点留给正文。winit 此时会暂停前台帧时采样。
+    // 不抢走页面其他控件的焦点，也不在切到后台或切换输入框时唤起画布。
+    function resumeCanvas() {
+        if (document.activeElement === document.body && !document.hidden && document.hasFocus()) {
+            canvas.focus({preventScroll: true});
+        }
+    }
+
     function detach(keepProxyFocus = false) {
         field = 0;
         composing = false;
@@ -299,7 +307,9 @@ export function createTextInput(canvas, displayScale = () => 1) {
         if (next !== field || generation !== version || ime !== allowIme || (ctx && useProxy)) {
             // 密码控件关闭 IME，但触屏仍需原生密码输入框才能打开软键盘。
             // 切换账号与密码时复用焦点，避免在触摸手势结束后重新打开软键盘。
+            const finished = field && !next;
             detach(Boolean(next && useProxy));
+            if (finished) resumeCanvas();
             field = next;
             generation = version;
             allowIme = ime;

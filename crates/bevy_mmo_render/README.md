@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.4.4"
+bevy_mmo_render = "0.4.5"
 ```
 
 ## Shader paths
@@ -55,7 +55,9 @@ size and enablement. The full post plugin already installs the controller.
 
 Two consecutive 0.75 s windows below 30 FPS or with frequent late frames reduce
 effects by one step. Severe stalls shorten the window. A stable 30 Hz display
-can try a higher setting after 32 windows.
+can try a higher setting after 32 windows. When a reduction produces a large
+gain, the controller uses the measured FPS ratio to estimate the headroom
+needed to restore that effect and waits 80 stable windows for a blind retry.
 Eight windows with sufficient headroom restore one step. The controller respects
 a lower frame limit and delays repeated restoration attempts after a slowdown.
 The last two steps limit the far plane, anti-aliasing and auto exposure.

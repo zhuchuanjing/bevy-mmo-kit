@@ -141,6 +141,8 @@ struct Meter {
     fast: u8,
     steady: u8,
     hold: f64,
+    before_reduction: Option<f64>,
+    restore_floor: f64,
 }
 
 impl Meter {
@@ -151,6 +153,8 @@ impl Meter {
         self.slow = 0;
         self.fast = 0;
         self.steady = 0;
+        self.before_reduction = None;
+        self.restore_floor = 0.;
     }
 
     // 连续两个窗口不足 30 帧才减负，持续八个窗口有余量再恢复一档。
@@ -182,7 +186,9 @@ impl Meter {
         if dt > 1.35 / target {
             self.late += 1;
         }
-        let severe = self.frames >= 4 && (self.frames as f64) < self.elapsed * target * 0.5;
+        // 连续慢帧尽快减负。单次加载尖峰不能缩短统计窗口。
+        let severe = self.frames >= 4 && self.late * 4 >= self.frames * 3
+            && (self.frames as f64) < self.elapsed * target * (2. / 3.);
         if self.elapsed < 0.75 && !(severe && self.elapsed >= 0.25) {
             return None;
         }
@@ -191,11 +197,18 @@ impl Meter {
         self.frames = 0;
         self.late = 0;
         self.elapsed = 0.;
-        let restore = (ceiling * 0.985).min(37.);
+        let normal = (ceiling * 0.985).clamp(target, 37.);
+        // 用减负前后两档的实测比值估算恢复所需余量。场景变轻时仍能提前恢复。
+        if let Some(previous) = self.before_reduction.take() {
+            self.restore_floor = (target * fps / previous).min(55.);
+        }
+        let restore = normal.max(self.restore_floor);
+        // 限帧或垂直同步可能掩盖余量。代价大的档位每分钟仍有一次稳定试升机会。
+        let retry_windows = if self.restore_floor > normal { 80 } else { 32 };
         self.slow = if fps + 0.00001 < target || uneven { self.slow.saturating_add(1) } else { 0 };
         self.fast = if fps >= restore && !uneven && self.hold == 0. { self.fast.saturating_add(1) } else { 0 };
         // 垂直同步限制在 30 Hz 时永远达不到 37 FPS，长时间稳定才试升。
-        self.steady = if self.hold == 0. && !uneven && fps >= smooth {
+        self.steady = if self.hold == 0. && !uneven && fps + 0.00001 >= target {
             self.steady.saturating_add(1)
         } else { 0 };
         let next = if self.slow >= 2 && level.0 < 5 {
@@ -203,13 +216,16 @@ impl Meter {
                 self.hold = 30.;
             }
             if NATIVE_POST_EFFECTS { level.0 + 1 } else { (level.0 + 1).max(2) }
-        } else if (self.fast >= 8 || self.steady >= 32) && level.0 > 0 {
+        } else if (self.fast >= 8 || self.steady >= retry_windows) && level.0 > 0 {
             self.hold = 5.;
             if !NATIVE_POST_EFFECTS && level.0 == 2 { 0 } else { level.0 - 1 }
         } else {
             return None;
         };
         self.reset_window();
+        if next > level.0 {
+            self.before_reduction = Some(fps);
+        }
         self.elapsed = -0.5;
         Some((EffectLevel(next), fps))
     }
@@ -362,6 +378,36 @@ mod tests {
         assert_ne!(level.0, 0);
         run(&mut meter, &mut level, 3600, 60., None);
         assert_eq!(level.0, 0);
+    }
+
+    #[test]
+    fn expensive_effects_wait_for_a_lighter_scene() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(4));
+        run(&mut meter, &mut level, 10, 19., None);
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 1400, 38.4, None);
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 500, 60., None);
+        assert_eq!(level.0, 4);
+    }
+
+    #[test]
+    fn measured_cost_does_not_block_capped_recovery_forever() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(4));
+        run(&mut meter, &mut level, 10, 19., Some(30.));
+        run(&mut meter, &mut level, 1200, 30., Some(30.));
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 720, 30., Some(30.));
+        assert_eq!(level.0, 4);
+    }
+
+    #[test]
+    fn a_lower_user_cap_can_also_retry_an_expensive_effect() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(4));
+        run(&mut meter, &mut level, 14, 12., Some(20.));
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 1300, 20., Some(20.));
+        assert_eq!(level.0, 4);
     }
 
     #[test]
