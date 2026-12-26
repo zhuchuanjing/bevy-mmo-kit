@@ -1,12 +1,50 @@
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(PREPASS_PIPELINE)
-import bevy_pbr::prepass::io::{Vertex,VertexOutput,decompress_vertex};
+import bevy_pbr::prepass::io::{Vertex,decompress_vertex};
 @else
-import bevy_pbr::render::{forward_io::{Vertex,VertexOutput,decompress_vertex},mesh_view_bindings::globals};
+import bevy_pbr::render::{forward_io::{Vertex,decompress_vertex},mesh_view_bindings::globals};
 @if(PREPASS_PIPELINE)
 import bevy_render::globals::Globals;
 @if(GRASS_BILLBOARD || LENS_BEND)
 import bevy_pbr::render::mesh_view_bindings::view;
+
+// 与 Bevy 的 prepass/io 和 forward_io 对应。两条管线须以相同精度计算裁剪坐标，
+// 否则弯曲后的叶片可能只写入预通道深度，前向着色被深度测试拒绝。
+@if(PREPASS_PIPELINE)
+struct GrassVertexOutput {
+    @invariant @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) uv_b: vec2<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+    @location(2) world_normal: vec3<f32>,
+    @if(NORMAL_PREPASS_OR_DEFERRED_PREPASS && VERTEX_TANGENTS)
+    @location(3) world_tangent: vec4<f32>,
+    @location(4) world_position: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS)
+    @location(5) previous_world_position: vec4<f32>,
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @location(6) unclipped_depth: f32,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @location(7) @interpolate(flat) instance_index: u32,
+    @location(8) color: vec4<f32>,
+    @if(VISIBILITY_RANGE_DITHER)
+    @location(9) @interpolate(flat) visibility_range_dither: i32,
+}
+@else
+struct GrassVertexOutput {
+    @invariant @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec4<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv_b: vec2<f32>,
+    @if(VERTEX_TANGENTS)
+    @location(4) world_tangent: vec4<f32>,
+    @location(5) color: vec4<f32>,
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    @location(6) @interpolate(flat) instance_index: u32,
+    @if(VISIBILITY_RANGE_DITHER)
+    @location(7) @interpolate(flat) visibility_range_dither: i32,
+}
 
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_time: Globals;
@@ -82,13 +120,13 @@ fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
 }
 
 @vertex
-fn vertex(input:Vertex)->VertexOutput{
+fn vertex(input:Vertex)->GrassVertexOutput{
     let v=decompress_vertex(input,input.instance_index);
     var root:vec2<f32>;
     var phase:f32;
     var gain:f32;
     var base=v.position;
-    var out:VertexOutput;
+    var out:GrassVertexOutput;
     out.uv=v.uv;
     out.uv_b=v.uv_b;
 @if(TREE_CROWN) {
