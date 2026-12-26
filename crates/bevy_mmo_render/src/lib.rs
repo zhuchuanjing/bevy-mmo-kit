@@ -6,6 +6,9 @@ pub mod post;
 pub mod post_fog;
 pub mod post_ssao;
 pub mod water;
+pub mod opaque_depth;
+#[cfg(all(feature = "webgl-web", target_arch = "wasm32"))]
+mod opaque_depth_gl;
 #[cfg(target_os = "macos")]
 pub mod mac_render_qos;
 pub mod benchmark;

@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_avatar = "0.2.0"
+bevy_mmo_avatar = "0.2.2-rc.3"
 ```
 
 ## Shader paths
@@ -37,6 +37,10 @@ bevy_mmo_avatar::shaders::configure(bevy_mmo_avatar::shaders::ShaderPaths {
     ..Default::default()
 });
 ```
+
+Custom outline shaders should read width from the first component of
+the vec4 uniform at binding 3. The Rust `Outline::width` field remains a float.
+The vertex and fragment stages both receive `OUTLINE_ALIGNED_WIDTH`.
 
 ## License
 

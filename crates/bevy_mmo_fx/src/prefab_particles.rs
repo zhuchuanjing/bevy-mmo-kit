@@ -82,6 +82,10 @@ struct Emitter {
     #[serde(default)]
     radius: f32,
     #[serde(default)]
+    cone_angle: f32,
+    #[serde(default)]
+    speed_limit: Option<[f32;2]>,
+    #[serde(default)]
     random_direction: bool,
     #[serde(rename = "box", default)]
     extent: Vec3,
@@ -93,6 +97,8 @@ struct Emitter {
     alpha: Vec<(f32, f32)>,
     #[serde(default)]
     scale: Vec<Key<1>>,
+    #[serde(default)]
+    scale_min: Vec<Key<1>>,
     #[serde(default)]
     frame: Vec<Key<1>>,
     tiles: Option<UVec2>,
@@ -180,8 +186,10 @@ impl Sources {
                     .mesh
                     .as_ref()
                     .is_some_and(|mesh| !mesh.valid())
-                || src.mesh.is_none() && !matches!(src.shape, -1 | 0 | 2 | 5)
-                || src.shape == 0 && (!src.radius.is_finite() || src.radius < 0.)
+                || src.mesh.is_none() && !matches!(src.shape, -1 | 0 | 2 | 4 | 5)
+                || matches!(src.shape,0|4) && (!src.radius.is_finite() || src.radius < 0.)
+                || src.shape==4 && !(0. ..=90.).contains(&src.cone_angle)
+                || src.speed_limit.is_some_and(|[speed,damp]| !speed.is_finite() || speed<0. || !(0. ..=1.).contains(&damp))
                 || src.random_direction && (src.shape != 0 || src.mesh.is_some() || src.legacy.is_some())
             {
                 return Err(format!("粒子节点 {} 形状、网格或发射参数错误", src.node));
@@ -280,6 +288,7 @@ struct Particle {
     velocity: Vec3,
     force: Vec3,
     size: f32,
+    scale_mix: f32,
     angle: f32,
     spin: f32,
     life: f32,
@@ -358,6 +367,13 @@ impl Emitter {
                     let initial = if self.random_direction { direction() } else { radial };
                     (radial * self.radius * rng.next().cbrt(), initial)
                 }
+                4 => {
+                    // 圆锥底面均匀发射，离中心越远，速度越接近发射锥的外侧。
+                    let radial=Vec2::from_angle(rng.next()*std::f32::consts::TAU);
+                    let fraction=rng.next().sqrt();
+                    let (sin,cos)=(self.cone_angle.to_radians()*fraction).sin_cos();
+                    ((radial*self.radius*fraction).extend(0.),(radial*sin).extend(cos))
+                }
                 5 => (rng.xyz() * self.extent * 0.5, Vec3::Z),
                 2 => {
                     let z = rng.next();
@@ -386,12 +402,33 @@ impl Emitter {
             velocity,
             force: self.force + rng.xyz() * self.turbulence,
             size: rng.range(size),
+            scale_mix: if self.scale_min.is_empty() { 1. } else { rng.next() },
             angle: rng.range(self.rotation),
             spin: rng.range(self.spin),
             life: rng.range(self.life),
             age,
         }
     }
+}
+
+// 速度限制跟随模拟时间积分，暂停或渲染掉帧时不会跳过发射器的阻尼。
+fn limited_travel(p:&Particle,limit:f32,damp:f32)->(Vec3,Vec3) {
+    const STEP:f32=1./60.;
+    let mut remaining=p.age;
+    let mut position=p.origin;
+    let mut velocity=p.velocity;
+    while remaining>0. {
+        let dt=remaining.min(STEP);
+        velocity+=p.force*dt;
+        let speed=velocity.length();
+        if speed>limit {
+            let factor=1.-(1.-damp).powf(dt/STEP);
+            velocity*=1.-factor*(1.-limit/speed);
+        }
+        position+=velocity*dt;
+        remaining-=dt;
+    }
+    (position,velocity)
 }
 
 fn blend<T: Copy + std::ops::Add<Output = T> + std::ops::Mul<f32, Output = T>>(keys: &[(f32, T)], t: f32) -> T {
@@ -530,7 +567,9 @@ pub fn animate<C: Component>(
                 let travel = (decay * p.age).exp_m1() / decay;
                 (travel, (travel - p.age) / decay)
             };
-            let local = p.origin + p.velocity * travel + p.force * acceleration;
+            let (local,particle_velocity)=if let Some([limit,damp])=src.speed_limit {
+                limited_travel(p,limit,damp)
+            } else { (p.origin+p.velocity*travel+p.force*acceleration,p.velocity) };
             let center = if let Some(legacy) = &src.legacy && legacy.local_orbit != Vec3::ZERO {
                 if src.world {
                     now + Quat::from_scaled_axis(global.rotation() * legacy.local_orbit * p.age) * (local - now)
@@ -543,7 +582,11 @@ pub fn animate<C: Component>(
             } else { center };
             let size = if let Some(old) = &src.legacy {
                 if old.growth.is_empty() { p.size * multiplier(src.growth).powf(p.age) } else { p.size }
-            } else if src.scale.is_empty() { (p.size + src.growth * p.age).max(0.) } else { p.size * sample(&src.scale, t)[0] };
+            } else if src.scale.is_empty() { (p.size + src.growth * p.age).max(0.) } else {
+                let hi=sample(&src.scale,t)[0];
+                let lo=if src.scale_min.is_empty() { hi } else { sample(&src.scale_min,t)[0] };
+                p.size*(lo+(hi-lo)*p.scale_mix)
+            };
             let mut color = blend(&src.colors, t);
             if !src.alpha.is_empty() {
                 color.w = blend(&src.alpha, t)
@@ -554,7 +597,7 @@ pub fn animate<C: Component>(
                 r = Vec3::X;
                 u = Vec3::NEG_Z;
             } else if (src.mesh.is_some() && src.mode == 3) || (src.mesh.is_none() && src.mode == 1) {
-                let vel = frame.transform_vector3(p.velocity);
+                let vel = frame.transform_vector3(particle_velocity);
                 let axis = vel.normalize_or_zero();
                 if axis != Vec3::ZERO {
                     r = camera.forward().cross(axis).normalize_or_zero();
@@ -655,6 +698,27 @@ mod tests {
             c.advance(&GlobalTransform::IDENTITY, 1. / 64.);
         }
         assert_eq!(c.particles.len(), 8);
+    }
+
+    #[test]
+    fn cone_particles_stay_in_the_disk_and_slow_with_elapsed_time() {
+        let mut src = emitter();
+        src.legacy = None;
+        src.mesh = None;
+        src.shape = 4;
+        src.radius = 2.;
+        src.cone_angle = 30.;
+        let mut seed = Seed(8);
+        for _ in 0..128 {
+            let p = src.birth(&mut seed, Affine3A::IDENTITY, Vec3::ZERO, 0., 0.25);
+            assert_eq!(p.origin.z, 0.);
+            assert!(p.origin.length() <= 2.);
+            let angle = p.origin.length() / 2. * 30_f32.to_radians();
+            assert!((p.velocity.z - 2. * angle.cos()).abs() < 1e-5);
+            let (pos, vel) = limited_travel(&p, 1., 1.);
+            assert!((pos.distance(p.origin) - 0.25).abs() < 1e-5);
+            assert!((vel.length() - 1.).abs() < 1e-5);
+        }
     }
 
     #[test]

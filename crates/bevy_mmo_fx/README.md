@@ -17,7 +17,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_fx = "0.1.5"
+bevy_mmo_fx = "0.1.7"
 ```
 
 ## Shader paths
@@ -55,3 +55,7 @@ Legacy emitters accept `minSize` and `maxSize` property curves sampled at birth,
 Continuous emitters accept an optional `prewarm` duration in seconds. The first update emits particles over that interval at the initial transform, applying the normal lifetime and capacity rules. Playback then starts with the resulting particles and emission phase. Omitted or zero duration retains a cold start. A positive duration requires finite positive rates and can schedule up to 65,536 emissions at the maximum rate.
 
 `shape: 0` samples positions uniformly inside a sphere of the given `radius`. Initial speed points away from the center by default. Set `random_direction: true` to choose a direction independently of each particle's position.
+
+Cone emitters use shape 4, a disk radius and a cone angle in degrees from 0 to 90.
+An optional `speed_limit` pair supplies speed and damping. When `scale_min` is
+present, each particle keeps the same random interpolation weight for its lifetime.

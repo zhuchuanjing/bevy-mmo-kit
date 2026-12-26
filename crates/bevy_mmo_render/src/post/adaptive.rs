@@ -175,7 +175,10 @@ impl Meter {
         self.frames += 1;
         self.hold = (self.hold - dt).max(0.);
         let ceiling = cap.unwrap_or(f32::INFINITY) as f64;
-        let target = if ceiling <= 30. { ceiling * 0.95 } else { 30. };
+        // 59.94 Hz 的隔帧呈现和毫秒计时量化都可能略低于名义的 30 Hz。
+        // 只容纳每帧 0.1 ms 的时钟偏差，持续 29 FPS 仍正常减负。
+        let smooth = 1. / (1. / 30. + 0.0001);
+        let target = ceiling.min(smooth);
         if dt > 1.35 / target {
             self.late += 1;
         }
@@ -192,7 +195,7 @@ impl Meter {
         self.slow = if fps + 0.00001 < target || uneven { self.slow.saturating_add(1) } else { 0 };
         self.fast = if fps >= restore && !uneven && self.hold == 0. { self.fast.saturating_add(1) } else { 0 };
         // 垂直同步限制在 30 Hz 时永远达不到 37 FPS，长时间稳定才试升。
-        self.steady = if self.hold == 0. && !uneven && fps + 0.00001 >= 30. {
+        self.steady = if self.hold == 0. && !uneven && fps >= smooth {
             self.steady.saturating_add(1)
         } else { 0 };
         let next = if self.slow >= 2 && level.0 < 5 {
@@ -271,7 +274,7 @@ mod tests {
     #[test]
     fn smooth_at_thirty_and_frequent_long_frames_are_distinct() {
         let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
-        for fps in [30., 31., 42., 59.94] {
+        for fps in [29.97, 30., 31., 42., 59.94] {
             run(&mut meter, &mut level, 400, fps, None);
             assert_eq!(level.0, 0);
         }
@@ -319,6 +322,15 @@ mod tests {
         assert_eq!(level.0, 2);
         run(&mut meter, &mut level, 750, 30., None);
         assert_eq!(level.0, 2);
+    }
+
+    #[test]
+    fn a_thirty_frame_cap_still_reacts_to_sustained_twenty_nine() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
+        run(&mut meter, &mut level, 400, 29.97, Some(30.));
+        assert_eq!(level.0, 0);
+        run(&mut meter, &mut level, 80, 29., Some(30.));
+        assert!(level.0 > 0);
     }
 
     #[test]

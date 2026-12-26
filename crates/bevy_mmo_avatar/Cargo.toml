@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_avatar"
-version = "0.2.2-rc.2"
+version = "0.2.2-rc.3"
 edition = "2024"
 description = "Skeleton binding, pose blending, toon ramps, and in-window model previews."
 license = "MIT OR Apache-2.0"

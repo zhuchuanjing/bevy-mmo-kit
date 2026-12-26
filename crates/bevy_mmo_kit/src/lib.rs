@@ -17,7 +17,7 @@ pub use bevy_mmo_net::{native, platform, site};
 pub use bevy_mmo_net::web_page;
 pub use bevy_mmo_environment::{area_fog, environment, roof, sky_fog, world_environment};
 pub use bevy_mmo_environment::shaders::SnowMask;
-pub use bevy_mmo_render::{benchmark, post, post_fog, post_ssao, water, WEBGL2};
+pub use bevy_mmo_render::{benchmark, opaque_depth, post, post_fog, post_ssao, water, WEBGL2};
 #[cfg(not(target_arch = "wasm32"))]
 pub use bevy_mmo_render::capture;
 pub use bevy_mmo_terrain::{collision, gate_anim, gate_frames, grass, grid, layers, micro, river, scene, scene_pack, scenery, surface, terrain};

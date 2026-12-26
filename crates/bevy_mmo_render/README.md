@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.4.3"
+bevy_mmo_render = "0.4.4"
 ```
 
 ## Shader paths
@@ -66,6 +66,19 @@ the low SSAO sample count. Later steps suspend bloom and cap shadow maps at
 motion blur and SSAO disabled and skip the first adaptive step. The native
 camera retains its volumetric fog settings so that Bevy can retire the render
 pass when the light is switched off.
+
+## Opaque depth for transmission
+
+Install `opaque_depth::OpaqueDepthPlugin` for cameras that read depth only
+during transmission. Native and WebGPU cameras use `ReuseOpaqueDepth` with
+`DepthPrepass` and `ScreenSpaceTransmission`. The plugin leaves the standard
+prepass in place when the camera also needs normals, motion vectors, deferred
+shading, occlusion culling or a double buffer.
+
+For WebGL2, insert `OpaqueDepthImage::create(&mut images)` on the transmission
+camera and bind a clone of its handle as a single-sample depth texture in the
+material. The plugin resolves the current opaque depth after drawing opaque
+geometry and before transmission. The camera keeps its MSAA setting.
 
 ## License
 

@@ -4,7 +4,7 @@ import bevy_pbr::render::{forward_io::{Vertex,decompress_vertex},mesh_functions,
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var mask_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> edge_color: vec4<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> width: f32;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<uniform> parameters: vec4<f32>;
 
 struct Edge {
     @builtin(position) position: vec4<f32>,
@@ -26,7 +26,7 @@ fn vertex(input:Vertex)->Edge {
     let world=mesh_functions::mesh_position_local_to_world(model,vec4<f32>(v.position,1.));
     let clip=position_world_to_clip(world.xyz);
     let n=(view.view_from_world*vec4<f32>(normal,0.)).xy;
-    let delta=n*vec2<f32>(view.clip_from_view[0][0],view.clip_from_view[1][1])*width;
+    let delta=n*vec2<f32>(view.clip_from_view[0][0],view.clip_from_view[1][1])*parameters.x;
     return Edge(vec4<f32>(clip.xy+delta,clip.zw),v.uv,world.xyz);
 }
 

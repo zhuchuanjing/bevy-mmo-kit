@@ -78,14 +78,20 @@ impl Material for Toon {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+#[uniform(3, Vec4)]
 pub struct Outline {
     #[texture(0)]
     #[sampler(1)]
     pub coverage: Handle<Image>,
     #[uniform(2)]
     pub color: Vec4,
-    #[uniform(3)]
     pub width: f32,
+}
+
+impl From<&Outline> for Vec4 {
+    fn from(outline: &Outline) -> Self {
+        Vec4::new(outline.width, 0., 0., 0.)
+    }
 }
 
 impl Material for Outline {
@@ -115,6 +121,10 @@ impl Material for Outline {
     ) -> Result<(), SpecializedMeshPipelineError> {
         desc.primitive.front_face = FrontFace::Cw;
         desc.primitive.cull_mode = Some(Face::Front);
+        desc.vertex.shader_defs.push("OUTLINE_ALIGNED_WIDTH".into());
+        if let Some(fragment) = desc.fragment.as_mut() {
+            fragment.shader_defs.push("OUTLINE_ALIGNED_WIDTH".into());
+        }
         if let Some(depth) = desc.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(true);
         }
@@ -137,6 +147,13 @@ pub fn attach(binding: &Binding, commands: &mut Commands, root: Entity, bones: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_width_uses_one_aligned_uniform() {
+        let outline = Outline { coverage: Handle::default(), color: Vec4::ONE, width: 0.125 };
+        assert_eq!(Vec4::from(&outline), Vec4::new(0.125, 0., 0., 0.));
+        assert_eq!(std::mem::size_of::<Vec4>(), 16);
+    }
 
     #[test]
     fn ramp_keeps_every_mip_and_rejects_missing_tail() {
