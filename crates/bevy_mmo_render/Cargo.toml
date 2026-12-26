@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_render"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 description = "Post processing, volumetric fog, SSAO, water reflection and offscreen capture."
 license = "MIT OR Apache-2.0"
@@ -21,3 +21,6 @@ bevy_mmo_environment = { version = "0.1.0", path = "../bevy_mmo_environment" }
 bevy_mmo_terrain = { version = "0.1.23", path = "../bevy_mmo_terrain" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu-types = { version = "30", default-features = false }

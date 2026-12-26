@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.3.4"
+bevy_mmo_render = "0.4.3"
 ```
 
 ## Shader paths
@@ -48,10 +48,18 @@ and schedule `post::sync` after updating `post::Quality`. Schedule
 The controller uses real frame intervals and leaves the requested settings intact.
 Make the sun passed to `prepare` the sole volumetric light for the managed view.
 
-Two consecutive 0.75 s windows below 30 FPS reduce effects by one step.
+For an application with its own camera effects, install only `post::AdaptivePlugin`.
+Mark the active view with `view::MainCamera` and add `post::AdaptiveShadows`
+to the scene sun if it supports dynamic shadows. Use `EffectLevel` for reflection
+size and enablement. The full post plugin already installs the controller.
+
+Two consecutive 0.75 s windows below 30 FPS or with frequent late frames reduce
+effects by one step. Severe stalls shorten the window. A stable 30 Hz display
+can try a higher setting after 32 windows.
 Eight windows with sufficient headroom restore one step. The controller respects
 a lower frame limit and delays repeated restoration attempts after a slowdown.
-It keeps the output resolution, texture bias, far plane and grass unchanged.
+The last two steps limit the far plane, anti-aliasing and auto exposure.
+The output resolution and texture bias remain unchanged.
 The first step suspends light shafts, depth of field and motion blur, and uses
 the low SSAO sample count. Later steps suspend bloom and cap shadow maps at
 1024 and 512 pixels. Browser builds start with volumetric fog, depth of field,

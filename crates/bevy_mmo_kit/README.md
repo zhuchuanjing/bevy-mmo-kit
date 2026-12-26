@@ -10,6 +10,10 @@ Integrated Bevy 0.20 runtime. Add `EngineShaders` after the asset plugin. Use se
 - Compile the C# sources under `managed/` with .NET 11 and Google.Protobuf. Provide the matching `Library`, `MoveSymbol` and `RaySymbol` string constants in a partial `Navigation` class. Call `GameSocket.ListenAt(port, handler, allowedOrigins, cookieName)` on loopback. Pass a Unix socket path to `Redis`. Each record key owns its session, removal and save metadata. Games provide record bytes and account policy.
 - The Python tools support legacy prefab and clip import, grass placement, Wasm packaging and HTTP compression. Scene import requires UnityPy and NumPy. Brotli packaging uses the brotli module.
 
+- Deserialize scene batches and terrain scales with `manifest::Map` and vegetation with `manifest::Grass`. Call `Grass::validate` with the byte length of the instance buffer before creating meshes.
+- Use `detectBackend` with a separate script directory per graphics backend. `audioSupport` reports missing worklet features and PCM sharing eligibility. Pass its `shared` field to `audioBridge`. Both transports run with ordinary Wasm memory.
+- `tools.transcode` encodes raw ASTC and layered KTX2 assets to BC7. It needs astc-encoder-py, NumPy, Pillow, etcpak and texture2ddecoder.
+
 ## Checks
 
 Run `cargo test --workspace` from the repository root. From this package, run `python3 -B -m unittest tools.test_audio tools.test_audio_scene tools.test_wasm_http`. With Chrome and Playwright installed, run `node web/audio.test.cjs`, `node web/text_input.test.cjs`, then `dotnet build tests/Transport.csproj -c Release` and `node tests/transport.cjs`. For the navigation checks, put `navigation/*.rs` and the terrain crate’s `src/grid.rs` together in a temporary directory and run `rustc --edition 2024 --test test.rs -o check && ./check`.

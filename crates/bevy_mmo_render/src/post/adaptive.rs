@@ -5,6 +5,64 @@ use bevy::{
     window::{PrimaryWindow, WindowOccluded},
 };
 
+/// 仅采样主视图。使用自有后处理的游戏可单独注册，PostPlugin 已包含它。
+pub struct AdaptivePlugin;
+
+impl Plugin for AdaptivePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Quality>()
+            .init_resource::<EffectLevel>()
+            .add_systems(PreUpdate, measure)
+            .add_systems(PostUpdate, shadows);
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_systems(PreStartup, initial_level);
+    }
+}
+
+/// 仅在确实拥有阴影的主光源上标记，保留场景和硬件给出的上限。
+#[derive(Component)]
+pub struct AdaptiveShadows {
+    pub contact: bool,
+}
+
+fn shadows(
+    level: Res<EffectLevel>,
+    quality: Res<Quality>,
+    mut map: Option<ResMut<bevy::light::DirectionalLightShadowMap>>,
+    mut lights: Query<(Ref<AdaptiveShadows>, &mut DirectionalLight)>,
+) {
+    for (ceiling, mut light) in &mut lights {
+        if !level.is_changed() && !quality.is_changed() && !ceiling.is_changed() && !light.is_added() {
+            continue;
+        }
+        let contact = ceiling.contact && !crate::WEBGL2 && level.contact_shadows();
+        if light.contact_shadows_enabled != contact || light.shadow_maps_enabled != level.dynamic_shadows() {
+            light.contact_shadows_enabled = contact;
+            light.shadow_maps_enabled = level.dynamic_shadows();
+        }
+        let size = level.shadow_size(quality.shadow);
+        if let Some(map) = map.as_mut() && map.size != size {
+            map.size = size;
+        }
+    }
+}
+
+#[derive(Resource, Default, Clone, Copy)]
+struct Start(EffectLevel);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn initial_level(
+    mut commands: Commands,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+) {
+    let (Some(adapter), Some(device)) = (adapter, device) else { return };
+    let storage = device.limits().max_storage_textures_per_shader_stage;
+    let initial = EffectLevel::initial(adapter.device_type, storage);
+    info!("显卡 {} {:?}，每阶段存储纹理上限 {}，起始减负档 {}", adapter.name, adapter.device_type, storage, initial.0);
+    commands.insert_resource(Start(initial));
+}
+
 #[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EffectLevel(u8);
 
@@ -13,7 +71,43 @@ impl EffectLevel {
         self.0 != 0
     }
 
-    pub(super) fn apply(self, mut quality: Quality) -> Quality {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn initial(kind: wgpu_types::DeviceType, storage: u32) -> Self {
+        use wgpu_types::DeviceType;
+        Self(match kind {
+            DeviceType::Cpu => 5,
+            DeviceType::VirtualGpu => 3,
+            _ if storage < 5 => 2,
+            DeviceType::IntegratedGpu => 1,
+            _ => 0,
+        })
+    }
+
+    pub fn reflection_enabled(self) -> bool { self.0 < 4 }
+
+    pub fn reflection_size(self, size: UVec2) -> UVec2 {
+        match self.0 {
+            2 => size * 3 / 4,
+            3 => size * 2 / 3,
+            _ => size,
+        }
+    }
+
+    pub fn contact_shadows(self) -> bool { self.0 < 3 }
+    pub fn dynamic_shadows(self) -> bool { self.0 < 5 }
+    pub fn sharpening(self) -> bool { self.0 < 5 }
+    pub fn ambient_occlusion(self, storage: u32) -> bool {
+        NATIVE_POST_EFFECTS && self.0 < 4 && storage >= 5
+    }
+
+    pub fn shadow_size(self, selected: f32) -> usize {
+        if self.0 >= 3 || selected < 0.33 { 512 }
+        else if self.0 >= 2 || selected < 0.67 { 1024 }
+        else { 2048 }
+    }
+
+    /// 从玩家选择的上限计算本档效果，不写回设置。
+    pub fn apply(self, mut quality: Quality) -> Quality {
         if self.0 >= 1 {
             quality.volumetric_fog = false;
             quality.motion_blur = false;
@@ -26,19 +120,26 @@ impl EffectLevel {
         if self.0 >= 3 {
             quality.shadow = 0.;
         }
+        if self.0 >= 4 {
+            quality.auto_exposure = false;
+            quality.antialiasing = false;
+            quality.culling_distance = quality.culling_distance.min(if self.0 >= 5 { 0.35 } else { 0.8 });
+        }
         quality
     }
 }
 
 #[derive(Default)]
-pub(super) struct Meter {
+struct Meter {
     camera: Option<Entity>,
     cap: Option<f32>,
     occluded: bool,
     elapsed: f64,
     frames: u32,
+    late: u32,
     slow: u8,
     fast: u8,
+    steady: u8,
     hold: f64,
 }
 
@@ -46,8 +147,10 @@ impl Meter {
     fn reset_window(&mut self) {
         self.elapsed = 0.;
         self.frames = 0;
+        self.late = 0;
         self.slow = 0;
         self.fast = 0;
+        self.steady = 0;
     }
 
     // 连续两个窗口不足 30 帧才减负，持续八个窗口有余量再恢复一档。
@@ -57,6 +160,7 @@ impl Meter {
         if self.cap != cap {
             self.reset_window();
             self.cap = cap;
+            self.hold = 0.;
         }
         if dt <= 0. || !dt.is_finite() || dt > 1. {
             self.reset_window();
@@ -70,23 +174,33 @@ impl Meter {
         self.elapsed += dt;
         self.frames += 1;
         self.hold = (self.hold - dt).max(0.);
-        if self.elapsed < 0.75 {
+        let ceiling = cap.unwrap_or(f32::INFINITY) as f64;
+        let target = if ceiling <= 30. { ceiling * 0.95 } else { 30. };
+        if dt > 1.35 / target {
+            self.late += 1;
+        }
+        let severe = self.frames >= 4 && (self.frames as f64) < self.elapsed * target * 0.5;
+        if self.elapsed < 0.75 && !(severe && self.elapsed >= 0.25) {
             return None;
         }
         let fps = self.frames as f64 / self.elapsed;
+        let uneven = self.late >= 2 && self.late * 6 >= self.frames;
         self.frames = 0;
+        self.late = 0;
         self.elapsed = 0.;
-        let ceiling = cap.unwrap_or(f32::INFINITY) as f64;
-        let target = if ceiling <= 30. { ceiling * 0.95 } else { 30. };
         let restore = (ceiling * 0.985).min(37.);
-        self.slow = if fps + 0.00001 < target { self.slow.saturating_add(1) } else { 0 };
-        self.fast = if fps >= restore && self.hold == 0. { self.fast.saturating_add(1) } else { 0 };
-        let next = if self.slow >= 2 && level.0 < 3 {
+        self.slow = if fps + 0.00001 < target || uneven { self.slow.saturating_add(1) } else { 0 };
+        self.fast = if fps >= restore && !uneven && self.hold == 0. { self.fast.saturating_add(1) } else { 0 };
+        // 垂直同步限制在 30 Hz 时永远达不到 37 FPS，长时间稳定才试升。
+        self.steady = if self.hold == 0. && !uneven && fps + 0.00001 >= 30. {
+            self.steady.saturating_add(1)
+        } else { 0 };
+        let next = if self.slow >= 2 && level.0 < 5 {
             if self.hold > 0. {
                 self.hold = 30.;
             }
             if NATIVE_POST_EFFECTS { level.0 + 1 } else { (level.0 + 1).max(2) }
-        } else if self.fast >= 8 && level.0 > 0 {
+        } else if (self.fast >= 8 || self.steady >= 32) && level.0 > 0 {
             self.hold = 5.;
             if !NATIVE_POST_EFFECTS && level.0 == 2 { 0 } else { level.0 - 1 }
         } else {
@@ -98,7 +212,7 @@ impl Meter {
     }
 }
 
-pub(super) fn measure(
+fn measure(
     time: Res<Time<Real>>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
     cameras: Query<(Entity, &Camera), With<MainCamera>>,
@@ -108,25 +222,31 @@ pub(super) fn measure(
     pacing: Option<Res<bevy::winit::WinitSettings>>,
     mut level: ResMut<EffectLevel>,
     mut meter: Local<Meter>,
+    start: Option<Res<Start>>,
 ) {
     if benchmark.is_some_and(|bench| bench.fixed_quality()) {
+        meter.reset_window();
         level.set_if_neq(EffectLevel::default());
         return;
     }
-    let Ok((id, window)) = windows.single() else { return };
+    let Ok((id, window)) = windows.single() else {
+        meter.reset_window();
+        return;
+    };
     for event in occlusion.read().filter(|event| event.window == id) {
         meter.occluded = event.occluded;
     }
-    let camera = cameras.single().ok().filter(|(_, cam)| cam.is_active).map(|(id, _)| id);
+    let view = cameras.single().ok();
+    let camera = view.map(|(id, _)| id);
     if meter.camera != camera {
         meter.camera = camera;
         meter.reset_window();
         meter.hold = 0.;
-        level.set_if_neq(EffectLevel::default());
+        level.set_if_neq(start.as_deref().copied().unwrap_or_default().0);
     }
     // 失焦但保持连续渲染的可见窗口仍按实际帧时调整。后台节能等待不能算作 GPU 负载。
     let continuous = pacing.is_some_and(|p| matches!(p.unfocused_mode, bevy::winit::UpdateMode::Continuous));
-    if camera.is_none() || (!window.focused && !continuous) || !window.visible || meter.occluded {
+    if !view.is_some_and(|(_, camera)| camera.is_active) || (!window.focused && !continuous) || !window.visible || meter.occluded {
         meter.reset_window();
         return;
     }
@@ -149,6 +269,33 @@ mod tests {
     }
 
     #[test]
+    fn smooth_at_thirty_and_frequent_long_frames_are_distinct() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
+        for fps in [30., 31., 42., 59.94] {
+            run(&mut meter, &mut level, 400, fps, None);
+            assert_eq!(level.0, 0);
+        }
+        for _ in 0..40 {
+            run(&mut meter, &mut level, 1, 20., None);
+            run(&mut meter, &mut level, 2, 100., None);
+        }
+        assert_ne!(level.0, 0);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hardware_start_is_not_a_permanent_ceiling() {
+        use wgpu_types::DeviceType::*;
+        for (kind, storage, expected) in [(DiscreteGpu, 8, 0), (IntegratedGpu, 8, 1), (DiscreteGpu, 4, 2), (VirtualGpu, 8, 3), (Cpu, 8, 5)] {
+            let mut level = EffectLevel::initial(kind, storage);
+            assert_eq!(level.0, expected);
+            run(&mut Meter::default(), &mut level, 4800, 60., None);
+            assert_eq!(level.0, 0);
+            assert_eq!(level.ambient_occlusion(storage), NATIVE_POST_EFFECTS && storage >= 5);
+        }
+    }
+
+    #[test]
     fn ignores_single_stalls_and_user_caps() {
         let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
         run(&mut meter, &mut level, 400, 20., Some(20.));
@@ -159,6 +306,19 @@ mod tests {
         run(&mut meter, &mut level, 1, 5., None);
         run(&mut meter, &mut level, 90, 60., None);
         assert_eq!(level.0, 0);
+    }
+
+    #[test]
+    fn thirty_hz_can_recover_without_bouncing() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(2));
+        run(&mut meter, &mut level, 600, 30., None);
+        assert_eq!(level.0, 2);
+        run(&mut meter, &mut level, 180, 30., None);
+        assert!(level.0 < 2);
+        run(&mut meter, &mut level, 36, 20., None);
+        assert_eq!(level.0, 2);
+        run(&mut meter, &mut level, 750, 30., None);
+        assert_eq!(level.0, 2);
     }
 
     #[test]
@@ -197,13 +357,13 @@ mod tests {
         let request = Quality { bloom: false, motion_blur: false, shadow: 0.1, ..default() };
         let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
         run(&mut meter, &mut level, 240, 20., None);
-        assert_eq!(level.0, 3);
+        assert_eq!(level.0, 5);
         for _ in 0..5000 {
             let active = level.apply(request);
             assert!(!active.bloom && !active.motion_blur);
             assert!(active.shadow <= request.shadow);
             assert_eq!(active.texture_quality, request.texture_quality);
-            assert_eq!(active.culling_distance, request.culling_distance);
+            assert!(active.culling_distance <= request.culling_distance);
             assert_eq!(active.ground_detail, request.ground_detail);
             let old = level.0;
             run(&mut meter, &mut level, 1, 60., None);
@@ -213,8 +373,41 @@ mod tests {
     }
 
     #[test]
+    fn standalone_shadows_follow_changes_and_new_suns() {
+        let mut app = App::new();
+        app.init_resource::<Quality>().init_resource::<bevy::light::DirectionalLightShadowMap>()
+            .add_systems(PostUpdate, shadows);
+        let spawn = |app: &mut App| app.world_mut().spawn((DirectionalLight::default(), AdaptiveShadows { contact: false })).id();
+        let a = spawn(&mut app);
+        for i in [0, 2, 3, 5, 3, 2, 0] {
+            app.insert_resource(EffectLevel(i));
+            app.update();
+            let light = app.world().get::<DirectionalLight>(a).unwrap();
+            assert_eq!(light.shadow_maps_enabled, i < 5);
+            assert!(!light.contact_shadows_enabled);
+            assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, EffectLevel(i).shadow_size(1.));
+        }
+        let b = spawn(&mut app);
+        app.update();
+        assert!(app.world().get::<DirectionalLight>(b).unwrap().shadow_maps_enabled);
+    }
+
+    #[test]
+    fn reflections_and_unsupported_passes_follow_the_same_level() {
+        let screen = UVec2::new(1200, 720);
+        for (i, width) in [1200, 1200, 900, 800, 1200, 1200].into_iter().enumerate() {
+            let level = EffectLevel(i as u8);
+            assert_eq!(level.reflection_size(screen).x, width);
+            assert_eq!(level.reflection_enabled(), i < 4);
+            assert_eq!(level.dynamic_shadows(), i < 5);
+            assert_eq!(level.contact_shadows(), i < 3);
+            assert!(!level.ambient_occlusion(4));
+        }
+    }
+
+    #[test]
     fn sync_installs_and_restores_only_requested_effects() {
-        use super::super::{FogSun, Lighting, ScreenSpaceAmbientOcclusionQualityLevel, sync};
+        use super::super::{FogSun, Lighting, sync};
         use bevy::{
             light::VolumetricLight,
             pbr::ScreenSpaceAmbientOcclusion,
@@ -232,7 +425,7 @@ mod tests {
         if NATIVE_POST_EFFECTS {
             app.world_mut().entity_mut(camera).insert(FogSun(sun));
         }
-        for load in [0, 1, 2, 3, 2, 1, 0] {
+        for load in [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0] {
             if load == 3 {
                 app.world_mut().resource_mut::<Quality>().motion_blur = false;
             }
@@ -241,12 +434,10 @@ mod tests {
             let view = app.world().entity(camera);
             assert_eq!(view.contains::<Bloom>(), load < 2);
             assert_eq!(app.world().entity(sun).contains::<VolumetricLight>(), NATIVE_POST_EFFECTS && load == 0);
-            assert_eq!(view.contains::<ScreenSpaceAmbientOcclusion>(), NATIVE_POST_EFFECTS);
-            if let Some(ao) = view.get::<ScreenSpaceAmbientOcclusion>() {
-                assert_eq!(ao.quality_level == ScreenSpaceAmbientOcclusionQualityLevel::Low, load > 0);
-            }
+            assert!(!view.contains::<ScreenSpaceAmbientOcclusion>(), "无渲染设备不能启用环境遮蔽");
+            assert_eq!(EffectLevel(load).ambient_occlusion(5), NATIVE_POST_EFFECTS && load < 4);
             assert_eq!(view.contains::<MotionBlur>(), NATIVE_POST_EFFECTS && load == 0 && app.world().resource::<Quality>().motion_blur);
-            assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, [2048, 2048, 1024, 512][load as usize]);
+            assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, [2048, 2048, 1024, 512, 512, 512][load as usize]);
         }
     }
 }

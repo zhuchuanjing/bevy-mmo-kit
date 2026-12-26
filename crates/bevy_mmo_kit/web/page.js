@@ -14,7 +14,7 @@ const entryParams = new URL(import.meta.url).searchParams;
 const scriptVersion = entryParams.get("v");
 const assetVersion = entryParams.get("a") || scriptVersion;
 const script = file => scriptVersion ? file + "?v=" + encodeURIComponent(scriptVersion) : file;
-const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend}, {createGameAudio}] =
+const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend}, {audioSupport, audioBridge}] =
     await Promise.all([import(script("./transport.js")), import(script("./backend.js")), import(script("./audio.js"))]);
 const versioned = url => assetVersion ? url + (url.includes("?") ? "&" : "?") + "v=" + assetVersion : url;
 
@@ -267,16 +267,7 @@ export function createPage(config) {
     let backendNote = "未完成";
     let audioBlocked = false;
     const embedded = window !== window.top;
-    const Audio = globalThis.AudioContext ?? globalThis.webkitAudioContext;
-    const audio = {
-        "跨源隔离": globalThis.crossOriginIsolated === true,
-        SharedArrayBuffer: typeof globalThis.SharedArrayBuffer === "function",
-        "AudioContext.audioWorklet": typeof Audio === "function" && "audioWorklet" in Audio.prototype,
-        AudioWorklet: typeof globalThis.AudioWorklet === "function",
-        AudioWorkletNode: typeof globalThis.AudioWorkletNode === "function",
-    };
-    const sharedAudio = audio["跨源隔离"] && audio.SharedArrayBuffer;
-    let gameAudio;
+    const {capabilities: audio, shared: sharedAudio, missing} = audioSupport();
     // 实际选中的后端与是否按指定选的：面板里据此给出“改用 WebGL2”或“恢复自动选择”。
     let chosenBackend, backendForced = false;
     let manifest, pendingScene;
@@ -544,13 +535,7 @@ export function createPage(config) {
         platform_required: () => manifest.platformLogin ?? (Boolean(manifest.game) ||
             !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)),
         file: key => files.get(textureKey(key)),
-        audio_start(...args) {
-            gameAudio ??= createGameAudio(sharedAudio);
-            return gameAudio.start(...args);
-        },
-        audio_position: id => gameAudio?.position(id) ?? 0,
-        audio_ended: id => gameAudio?.ended(id) ?? true,
-        audio_control: (id, name, value) => gameAudio?.control(id, name, name === "pause" ? value !== 0 : value),
+        ...audioBridge(sharedAudio),
         ready() {
             readyDone = true;
             clearTimeout(watchdog);
@@ -935,8 +920,6 @@ void main() {
         armStartupWatchdog();
         requestAnimationFrame(countFrames);
         if (requireAudioWorklet) {
-            const missing = Object.keys(audio).filter(name => !audio[name] &&
-                name !== "跨源隔离" && name !== "SharedArrayBuffer");
             if (missing.length) {
                 showPhase("检查独立音频环境");
                 audioBlocked = true;

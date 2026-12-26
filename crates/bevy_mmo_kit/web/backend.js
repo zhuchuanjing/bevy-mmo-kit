@@ -50,11 +50,15 @@ function webgl2Textures() {
     const probe = document.createElement("canvas");
     const gl = probe.getContext("webgl2");
     if (!gl) return {textures: undefined, reason: "浏览器没有 WebGL2"};
-    const astc = gl.getExtension("WEBGL_compressed_texture_astc");
-    if (astc && astc.COMPRESSED_RGBA_ASTC_4x4_KHR !== undefined) return {textures: "astc", reason: ""};
-    const bptc = gl.getExtension("EXT_texture_compression_bptc");
-    if (bptc && bptc.COMPRESSED_RGBA_BPTC_UNORM_EXT !== undefined) return {textures: "bc", reason: ""};
-    return {textures: undefined, reason: "WebGL2 既没有 ASTC 也没有 BPTC（BC7）贴图压缩扩展"};
+    try {
+        const astc = gl.getExtension("WEBGL_compressed_texture_astc");
+        if (astc && astc.COMPRESSED_RGBA_ASTC_4x4_KHR !== undefined) return {textures: "astc", reason: ""};
+        const bptc = gl.getExtension("EXT_texture_compression_bptc");
+        if (bptc && bptc.COMPRESSED_RGBA_BPTC_UNORM_EXT !== undefined) return {textures: "bc", reason: ""};
+        return {textures: undefined, reason: "WebGL2 既没有 ASTC 也没有 BPTC（BC7）贴图压缩扩展"};
+    } finally {
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+    }
 }
 
 // 图形后端可以按地址参数或上次的选择强制。WebGPU 的着色器在部分浏览器上编译不过：
@@ -83,8 +87,7 @@ export function rememberBackend(backend, storageKey = "bevy_mmo") {
 
 // 返回 {backend: "webgpu" | "webgl2", textures: "astc" | "bc", adapter?}。没有可用后端时 backend 为 undefined，
 // reason 说明两个后端各自缺的是哪一项，入口据此给出能直接照做的提示。
-export async function detectBackend(storageKey = "bevy_mmo") {
-    const forced = forcedBackend(storageKey);
+export async function detectBackend(storageKey = "bevy_mmo", forced = forcedBackend(storageKey)) {
     if (forced === "webgl2") {
         const gl = webgl2Textures();
         if (gl.textures) return {backend: "webgl2", textures: gl.textures, reason: "按指定改用 WebGL2", forced: true};

@@ -190,3 +190,32 @@ export function createGameAudio(shared) {
 
     return { start, position, control, ended: id => voices.get(id)?.ended ?? true };
 }
+
+// 传输选择只影响 PCM 缓冲区，普通 Wasm 内存和图形后端与它无关。
+export function audioSupport() {
+    const Audio = globalThis.AudioContext ?? globalThis.webkitAudioContext;
+    const audio = {
+        "跨源隔离": globalThis.crossOriginIsolated === true,
+        SharedArrayBuffer: typeof globalThis.SharedArrayBuffer === "function",
+        "AudioContext.audioWorklet": typeof Audio === "function" && "audioWorklet" in Audio.prototype,
+        AudioWorklet: typeof globalThis.AudioWorklet === "function",
+        AudioWorkletNode: typeof globalThis.AudioWorkletNode === "function",
+    };
+    const sharedAudio = audio["跨源隔离"] && audio.SharedArrayBuffer;
+    const missing = Object.keys(audio).filter(name => !audio[name] &&
+        name !== "跨源隔离" && name !== "SharedArrayBuffer");
+    return {capabilities: audio, shared: sharedAudio, missing};
+}
+
+export function audioBridge(sharedAudio) {
+    let gameAudio;
+    return {
+        audio_start(...args) {
+            gameAudio ??= createGameAudio(sharedAudio);
+            return gameAudio.start(...args);
+        },
+        audio_position: id => gameAudio?.position(id) ?? 0,
+        audio_ended: id => gameAudio?.ended(id) ?? true,
+        audio_control: (id, name, value) => gameAudio?.control(id, name, name === "pause" ? value !== 0 : value),
+    };
+}

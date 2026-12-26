@@ -23,7 +23,7 @@ use bevy::{
 use serde::Deserialize;
 
 mod adaptive;
-pub use adaptive::EffectLevel;
+pub use adaptive::{AdaptivePlugin, AdaptiveShadows, EffectLevel};
 
 // 网页端从进入场景的第一帧就跳过这些高开销后处理。
 const NATIVE_POST_EFFECTS: bool = !cfg!(target_arch = "wasm32") && !WEBGL2;
@@ -47,9 +47,9 @@ impl Plugin for PostPlugin {
                 settings.gpu_clustering = None;
             }
         });
-        app.init_resource::<Quality>()
-            .init_resource::<EffectLevel>()
-            .add_systems(PreUpdate, adaptive::measure);
+        if !app.is_plugin_added::<AdaptivePlugin>() {
+            app.add_plugins(AdaptivePlugin);
+        }
         #[cfg(target_os = "macos")]
         if std::env::var("BEVY_MMO_MAC_RENDER_QOS").as_deref() == Ok("1") {
             crate::mac_render_qos::install(app);
@@ -229,7 +229,6 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
         commands.entity(camera).insert((
             FogSun(sun),
             VolumetricFog { ambient_intensity: 0.035, step_count: 32, jitter: 0.5, ..default() },
-            ScreenSpaceAmbientOcclusion { radius: 0.65, ..default() },
         ));
         commands.entity(sun).insert(VolumetricLight);
         commands.spawn((
@@ -259,6 +258,8 @@ pub fn sync(
     mut shadows: ResMut<bevy::light::DirectionalLightShadowMap>,
     mut grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
     mut window: Single<&mut Window>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+    mut sharpening: Query<&mut bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening>,
 ) {
     if !quality.is_changed() && !lighting.is_changed() && !level.as_ref().is_some_and(|v| v.is_changed()) {
         return;
@@ -267,13 +268,7 @@ pub fn sync(
     let quality = level.apply(*quality);
     let (id, sun) = camera.into_inner();
     let mut camera = commands.entity(id);
-    shadows.size = if quality.shadow < 0.33 {
-        512
-    } else if quality.shadow < 0.67 {
-        1024
-    } else {
-        2048
-    };
+    shadows.size = level.shadow_size(quality.shadow);
     if let Projection::Perspective(p) = &mut **projection {
         p.far = 80. + 220. * quality.culling_distance;
     }
@@ -296,6 +291,12 @@ pub fn sync(
             camera.remove::<AutoExposure>();
         }
     }
+    if let Ok(mut sharp) = sharpening.get_mut(id) {
+        sharp.enabled = level.sharpening();
+    }
+    if !WEBGL2 && !quality.antialiasing && !(NATIVE_POST_EFFECTS && quality.motion_blur) {
+        camera.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
+    }
     if NATIVE_POST_EFFECTS {
         if quality.motion_blur {
             camera.insert(MotionBlur { shutter_angle: 0.12, samples: 4 });
@@ -308,7 +309,13 @@ pub fn sync(
         } else {
             ScreenSpaceAmbientOcclusionQualityLevel::default()
         };
-        camera.insert(ScreenSpaceAmbientOcclusion { radius: 0.65, quality_level, ..default() });
+        let storage = device.as_ref().map_or(0, |d| d.limits().max_storage_textures_per_shader_stage);
+        if level.ambient_occlusion(storage) {
+            camera.insert(ScreenSpaceAmbientOcclusion { radius: 0.65, quality_level, ..default() });
+        } else {
+            // 水面、天气和接触阴影仍需深度，只有 SSAO 使用法线。
+            camera.remove::<(ScreenSpaceAmbientOcclusion, bevy::core_pipeline::prepass::NormalPrepass)>();
+        }
     }
     camera.insert(if quality.auto_exposure { lighting.grading() } else { ColorGrading::default() });
     // Bevy 0.20 在没有体积光源时，遍历仍带 VolumetricFog 的相机清理渲染世界。
