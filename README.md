@@ -2,6 +2,8 @@
 
 Reusable [Bevy](https://bevy.org) 0.20 extensions for 3D games, extracted from the engine of **Jiang Hun Three Kingdoms** (将魂三国), a long-running 3D MMORPG. The crates cover world environment, scene rendering, character animation, UI, audio, navigation and client networking.
 
+[Join ZhuAI Games on Discord](https://discord.gg/m266x4wdy) to ask questions about bevy-mmo-kit and share your projects in `#rust-bevy-dev`.
+
 ![Wolong Village at the starting point with both characters, the horse and the quest tracker](docs/images/wolong-hud.png)
 
 ## Wolong Village · Offline demo
