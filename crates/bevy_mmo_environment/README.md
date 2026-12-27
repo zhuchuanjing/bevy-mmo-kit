@@ -14,4 +14,6 @@ The crate archive includes C# source files under `managed/` for authoritative .N
 
 Use `roof::RoofBuilder` with the scene bounds in world XZ coordinates and a cell size in meters. Add the world-space triangles of static roofs before batching or LOD. Insert the result of `finish` as a `roof::WeatherRoof` resource on each scene change. An empty builder clears the previous roof. Precipitation and `WeatherRoof::sheltered` use the same height and slope tolerance.
 
+Use `world_environment::precipitation(&mut meshes, material, drops_per_layer, layers)` for a custom rain or snow material. Each indexed quad has a random position seed and four UV corners. The integer part of Y selects the layer. The shader expands the quad around the camera. The built-in `rain_mesh` uses three layers of 768 drops.
+
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.

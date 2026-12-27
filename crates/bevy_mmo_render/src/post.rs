@@ -247,6 +247,41 @@ pub fn prepare(commands: &mut Commands, camera: Entity, sun: Entity, lighting: L
     commands.insert_resource(lighting);
 }
 
+/// 不装载后处理时单独调度。完整的 sync 已包括这一步。
+pub fn sync_view(
+    quality: Res<Quality>,
+    level: Option<Res<EffectLevel>>,
+    projection: Single<&mut Projection, With<MainCamera>>,
+    grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
+) {
+    apply_view(quality, level, projection, grass, false);
+}
+
+fn apply_view(
+    quality: Res<Quality>,
+    level: Option<Res<EffectLevel>>,
+    mut projection: Single<&mut Projection, With<MainCamera>>,
+    mut grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
+    lighting_changed: bool,
+) -> Option<(EffectLevel, Quality)> {
+    if !lighting_changed && !quality.is_changed() && !projection.is_added() && !level.as_ref().is_some_and(|v| v.is_changed()) {
+        return None;
+    }
+    let level = level.as_deref().copied().unwrap_or_default();
+    let effective = level.apply(*quality);
+    let far = 80. + 220. * effective.culling_distance;
+    if let Projection::Perspective(p) = &mut **projection {
+        p.far = far;
+    }
+    if quality.is_changed() {
+        let visibility = if effective.ground_detail { Visibility::Inherited } else { Visibility::Hidden };
+        for mut current in &mut grass {
+            current.set_if_neq(visibility);
+        }
+    }
+    Some((level, effective))
+}
+
 /// 按当前画质装卸主相机、太阳、阴影、草簇和窗口上的组件。
 pub fn sync(
     mut commands: Commands,
@@ -254,32 +289,34 @@ pub fn sync(
     level: Option<Res<EffectLevel>>,
     lighting: Res<Lighting>,
     camera: Single<(Entity, Option<&FogSun>), With<MainCamera>>,
-    mut projection: Single<&mut Projection, With<MainCamera>>,
+    projection: Single<&mut Projection, With<MainCamera>>,
     mut shadows: ResMut<bevy::light::DirectionalLightShadowMap>,
-    mut grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
+    grass: Query<&mut Visibility, With<MeshMaterial3d<Grass>>>,
     mut window: Single<&mut Window>,
     device: Option<Res<bevy::render::renderer::RenderDevice>>,
     mut sharpening: Query<&mut bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening>,
 ) {
-    if !quality.is_changed() && !lighting.is_changed() && !level.as_ref().is_some_and(|v| v.is_changed()) {
+    let Some((level, quality)) = apply_view(quality, level, projection, grass, lighting.is_changed()) else {
         return;
-    }
-    let level = level.as_deref().copied().unwrap_or_default();
-    let quality = level.apply(*quality);
+    };
     let (id, sun) = camera.into_inner();
     let mut camera = commands.entity(id);
     shadows.size = level.shadow_size(quality.shadow);
-    if let Projection::Perspective(p) = &mut **projection {
-        p.far = 80. + 220. * quality.culling_distance;
-    }
     camera.insert(bevy::render::camera::MipBias(1.75 - 2. * quality.texture_quality));
     if quality.bloom {
         camera.insert(lighting.glow());
     } else {
         camera.remove::<Bloom>();
     }
-    // 时域抗锯齿与自动曝光依赖 WebGPU 或原生后端。
-    if !WEBGL2 {
+    // WebGL2 缺少时域抗锯齿所需的运动矢量，使用同一画质开关控制 FXAA。
+    if WEBGL2 {
+        use bevy::anti_alias::fxaa::Fxaa;
+        if quality.antialiasing {
+            camera.insert_if_new(Fxaa::default());
+        } else {
+            camera.remove::<Fxaa>();
+        }
+    } else {
         if quality.antialiasing {
             camera.insert(TemporalAntiAliasing::default());
         } else {
@@ -326,9 +363,6 @@ pub fn sync(
         } else {
             commands.entity(sun.0).remove::<VolumetricLight>();
         }
-    }
-    for mut visibility in &mut grass {
-        *visibility = if quality.ground_detail { Visibility::Inherited } else { Visibility::Hidden };
     }
     let mode = if quality.fullscreen { WindowMode::BorderlessFullscreen(MonitorSelection::Current) } else { WindowMode::Windowed };
     if window.mode != mode {

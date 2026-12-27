@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.4.6"
+bevy_mmo_render = "0.4.7"
 ```
 
 ## Shader paths
@@ -81,6 +81,8 @@ For WebGL2, insert `OpaqueDepthImage::create(&mut images)` on the transmission
 camera and bind a clone of its handle as a single-sample depth texture in the
 material. The plugin resolves the current opaque depth after drawing opaque
 geometry and before transmission. The camera keeps its MSAA setting.
+
+For a lightweight view using the standard projection range and grass material, schedule `post::sync_view` after updating quality. It handles replacement cameras and streamed grass. The full `post::sync` already includes it and applies the selected antialiasing ceiling to FXAA on WebGL2 and TAA on other backends.
 
 ## License
 

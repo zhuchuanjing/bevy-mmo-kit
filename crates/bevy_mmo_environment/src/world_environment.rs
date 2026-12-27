@@ -2,7 +2,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     light::{NotShadowCaster, NotShadowReceiver},
-    mesh::{MeshVertexBufferLayoutRef, PrimitiveTopology},
+    mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError},
@@ -98,23 +98,82 @@ impl Material for EnvironmentRain {
 }
 
 pub fn rain_mesh(meshes: &mut Assets<Mesh>, material: Handle<EnvironmentRain>) -> impl Bundle {
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    let mut seeds = Vec::with_capacity(2304 * 6);
-    let mut corners = Vec::with_capacity(2304 * 6);
+    // 额外两层仅在强降雨时显示。
+    precipitation(meshes, material, 768, 3)
+}
+
+/// 由材质控制雨雪形态与强度。位置的 Y 整数部分是层号，小数部分保留随机坐标。
+/// 着色器在相机周围展开四角，包围盒与投影均不使用种子坐标。
+pub fn precipitation<M: Material>(
+    meshes: &mut Assets<Mesh>,
+    material: Handle<M>,
+    drops_per_layer: u16,
+    layers: u8,
+) -> impl Bundle {
+    let mesh = precipitation_mesh(drops_per_layer, layers);
+    (Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, NotShadowReceiver)
+}
+
+fn precipitation_mesh(drops_per_layer: u16, layers: u8) -> Mesh {
+    let count = usize::from(drops_per_layer) * usize::from(layers);
+    let mut seeds = Vec::with_capacity(count * 4);
+    let mut corners = Vec::with_capacity(count * 4);
+    let mut indices = Indices::U16(Vec::with_capacity(count * 6));
     let mut hash = 29_u32;
     let mut roll = || {
         hash = hash.wrapping_mul(1664525).wrapping_add(1013904223);
         (hash >> 8) as f32 / 16777216.
     };
-    // 额外两层仅在强降雨时显示。整数部分是雨层，分数部分保留原始随机坐标。
-    for i in 0..2304 {
-        let seed = [roll(), roll() + (i / 768) as f32, roll()];
-        for corner in [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]] {
-            seeds.push(seed);
-            corners.push(corner);
+    for layer in 0..layers {
+        for _ in 0..drops_per_layer {
+            let base = seeds.len() as u32;
+            let seed = [roll(), roll() + f32::from(layer), roll()];
+            seeds.extend([seed; 4]);
+            corners.extend([[0., 0.], [1., 0.], [0., 1.], [1., 1.]]);
+            indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
         }
     }
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, seeds);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, corners);
-    (Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, NotShadowReceiver)
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, seeds)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners)
+        .with_inserted_indices(indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn indexed_drops_preserve_every_seed_corner_and_layer() {
+        for (per_layer, layers) in [(480, 1), (768, 3)] {
+            let mesh = precipitation_mesh(per_layer, layers);
+            let count = usize::from(per_layer) * usize::from(layers);
+            assert_eq!(mesh.count_vertices(), count * 4);
+            let Some(Indices::U16(indices)) = mesh.indices() else { panic!("索引格式应为 U16") };
+            assert_eq!(indices.len(), count * 6);
+            let Some(VertexAttributeValues::Float32x3(seeds)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+            let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
+            let mut hash = 29_u32;
+            for (i, quad) in indices.chunks_exact(6).enumerate() {
+                let mut seed = [0.; 3];
+                for coord in &mut seed {
+                    hash = hash.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *coord = (hash >> 8) as f32 / 16777216.;
+                }
+                seed[1] += (i / usize::from(per_layer)) as f32;
+                let expected = [[0., 0.], [1., 0.], [0., 1.], [0., 1.], [1., 0.], [1., 1.]];
+                for (&index, corner) in quad.iter().zip(expected) {
+                    assert_eq!(seeds[index as usize], seed);
+                    assert_eq!(uv[index as usize], corner);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_layers_do_not_wrap_indices() {
+        let mesh = precipitation_mesh(8193, 2);
+        assert_eq!(mesh.indices().unwrap().iter().last(), Some(mesh.count_vertices() - 1));
+    }
 }

@@ -12,10 +12,22 @@ impl Plugin for AdaptivePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Quality>()
             .init_resource::<EffectLevel>()
+            .add_observer(grass_added)
             .add_systems(PreUpdate, measure)
             .add_systems(PostUpdate, shadows);
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(PreStartup, initial_level);
+    }
+}
+
+// 只处理分区新加载的草簇。地表细节关闭时也无需逐帧扫描整张地图。
+fn grass_added(
+    event: On<Add<MeshMaterial3d<super::Grass>>>,
+    quality: Res<Quality>,
+    mut grass: Query<&mut Visibility>,
+) {
+    if !quality.ground_detail && let Ok(mut current) = grass.get_mut(event.entity) {
+        current.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -497,6 +509,38 @@ mod tests {
     }
 
     #[test]
+    fn view_tracks_new_grass_and_replaced_cameras_without_post_effects() {
+        use super::super::{Grass, sync_view};
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .add_message::<WindowOccluded>()
+            .add_plugins(AdaptivePlugin)
+            .insert_resource(Quality { ground_detail: false, culling_distance: 0.6, ..default() })
+            .insert_resource(EffectLevel(5))
+            .add_systems(Update, sync_view);
+        let camera = app.world_mut().spawn((MainCamera, Projection::default())).id();
+        let far = |app: &App, id| {
+            let Projection::Perspective(p) = app.world().get::<Projection>(id).unwrap() else { panic!() };
+            p.far
+        };
+        app.update();
+        assert_eq!(far(&app, camera), 157.);
+        let grass = app.world_mut().spawn((Visibility::Inherited, MeshMaterial3d::<Grass>::default())).id();
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(grass), Some(&Visibility::Hidden));
+        app.insert_resource(EffectLevel(0));
+        app.update();
+        assert_eq!(far(&app, camera), 212.);
+        app.world_mut().despawn(camera);
+        let next = app.world_mut().spawn((MainCamera, Projection::default())).id();
+        app.update();
+        assert_eq!(far(&app, next), 212.);
+        app.world_mut().resource_mut::<Quality>().ground_detail = true;
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(grass), Some(&Visibility::Inherited));
+    }
+
+    #[test]
     fn sync_installs_and_restores_only_requested_effects() {
         use super::super::{FogSun, Lighting, sync};
         use bevy::{
@@ -524,11 +568,18 @@ mod tests {
             app.update();
             let view = app.world().entity(camera);
             assert_eq!(view.contains::<Bloom>(), load < 2);
+            assert_eq!(view.contains::<bevy::anti_alias::fxaa::Fxaa>(), crate::WEBGL2 && load < 4);
+            assert_eq!(view.contains::<bevy::anti_alias::taa::TemporalAntiAliasing>(), !crate::WEBGL2 && load < 4);
             assert_eq!(app.world().entity(sun).contains::<VolumetricLight>(), NATIVE_POST_EFFECTS && load == 0);
             assert!(!view.contains::<ScreenSpaceAmbientOcclusion>(), "无渲染设备不能启用环境遮蔽");
             assert_eq!(EffectLevel(load).ambient_occlusion(5), NATIVE_POST_EFFECTS && load < 4);
             assert_eq!(view.contains::<MotionBlur>(), NATIVE_POST_EFFECTS && load == 0 && app.world().resource::<Quality>().motion_blur);
             assert_eq!(app.world().resource::<bevy::light::DirectionalLightShadowMap>().size, [2048, 2048, 1024, 512, 512, 512][load as usize]);
         }
+        app.world_mut().resource_mut::<Quality>().antialiasing = false;
+        app.update();
+        let view = app.world().entity(camera);
+        assert!(!view.contains::<bevy::anti_alias::fxaa::Fxaa>());
+        assert!(!view.contains::<bevy::anti_alias::taa::TemporalAntiAliasing>());
     }
 }
