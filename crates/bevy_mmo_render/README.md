@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.4.5"
+bevy_mmo_render = "0.4.6"
 ```
 
 ## Shader paths

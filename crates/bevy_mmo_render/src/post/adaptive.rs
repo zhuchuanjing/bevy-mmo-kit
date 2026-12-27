@@ -141,7 +141,7 @@ struct Meter {
     fast: u8,
     steady: u8,
     hold: f64,
-    before_reduction: Option<f64>,
+    before_reduction: Option<(f64, u8)>,
     restore_floor: f64,
 }
 
@@ -199,8 +199,17 @@ impl Meter {
         self.elapsed = 0.;
         let normal = (ceiling * 0.985).clamp(target, 37.);
         // 用减负前后两档的实测比值估算恢复所需余量。场景变轻时仍能提前恢复。
-        if let Some(previous) = self.before_reduction.take() {
-            self.restore_floor = (target * fps / previous).min(55.);
+        // 减负后仍不流畅时，不把后续的场景负载下降算作本档收益。
+        if let Some((previous, remaining)) = self.before_reduction.take()
+            && fps + 0.00001 >= target && !uneven
+        {
+            // 刷新率封顶时高帧率不代表还有余量。保留约一帧的估算误差，
+            // 超过显示上限时由稳定窗口试升，不能把门槛截断到刷新率以内。
+            self.restore_floor = self.restore_floor.max((target + 1.) * fps / previous);
+            // 首个窗口可能仍在编译管线。只取前三个窗口的最高帧率，之后场景变轻仍可恢复。
+            if remaining > 1 {
+                self.before_reduction = Some((previous, remaining - 1));
+            }
         }
         let restore = normal.max(self.restore_floor);
         // 限帧或垂直同步可能掩盖余量。代价大的档位每分钟仍有一次稳定试升机会。
@@ -224,7 +233,7 @@ impl Meter {
         };
         self.reset_window();
         if next > level.0 {
-            self.before_reduction = Some(fps);
+            self.before_reduction = Some((fps, 3));
         }
         self.elapsed = -0.5;
         Some((EffectLevel(next), fps))
@@ -388,7 +397,31 @@ mod tests {
         run(&mut meter, &mut level, 1400, 38.4, None);
         assert_eq!(level.0, 5);
         run(&mut meter, &mut level, 500, 60., None);
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 560, 72., None);
         assert_eq!(level.0, 4);
+    }
+
+    #[test]
+    fn a_sixty_hz_ceiling_does_not_trigger_repeated_expensive_probes() {
+        for previous in [28.6, 29.5] {
+            let (mut meter, mut level) = (Meter::default(), EffectLevel(4));
+            run(&mut meter, &mut level, 46, previous, None);
+            assert_eq!(level.0, 5);
+            run(&mut meter, &mut level, 2100, 59.94, None);
+            assert_eq!(level.0, 5);
+            run(&mut meter, &mut level, 1700, 59.94, None);
+            assert_eq!(level.0, 4);
+        }
+    }
+
+    #[test]
+    fn a_slow_first_window_cannot_hide_the_cost_of_restoring() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(4));
+        run(&mut meter, &mut level, 44, 28.6, None);
+        run(&mut meter, &mut level, 68, 53., None);
+        run(&mut meter, &mut level, 1100, 59.94, None);
+        assert_eq!(level.0, 5);
     }
 
     #[test]
