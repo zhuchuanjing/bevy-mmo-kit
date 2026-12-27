@@ -154,11 +154,17 @@ struct Meter {
     steady: u8,
     hold: f64,
     before_reduction: Option<(f64, u8)>,
-    restore_floor: f64,
+    // 按当前减负档记录恢复到相邻高画质档所需的帧率。更深一档的降级不应抹掉这次测量。
+    restore_floor: [f64; 6],
 }
 
 impl Meter {
     fn reset_window(&mut self) {
+        self.restore_floor.fill(0.);
+        self.reset_samples();
+    }
+
+    fn reset_samples(&mut self) {
         self.elapsed = 0.;
         self.frames = 0;
         self.late = 0;
@@ -166,7 +172,6 @@ impl Meter {
         self.fast = 0;
         self.steady = 0;
         self.before_reduction = None;
-        self.restore_floor = 0.;
     }
 
     // 连续两个窗口不足 30 帧才减负，持续八个窗口有余量再恢复一档。
@@ -182,7 +187,7 @@ impl Meter {
             self.reset_window();
             return None;
         }
-        // 切档时等待半秒，再用完整窗口开始计数。
+        // 忽略切档本身的耗时，再按完整窗口计数。
         if self.elapsed < 0. {
             self.elapsed = (self.elapsed + dt).min(0.);
             return None;
@@ -209,6 +214,11 @@ impl Meter {
         self.frames = 0;
         self.late = 0;
         self.elapsed = 0.;
+        // 连续重载时，刚减过一档且新档首个窗口仍严重超时，
+        // 延续上一档已确认的低帧状态。只要出现一个平稳窗口就恢复正常判断。
+        let still_overloaded = severe && matches!(self.before_reduction,
+            Some((previous, 3)) if previous < target * (2. / 3.));
+        let floor = &mut self.restore_floor[level.0 as usize];
         let normal = (ceiling * 0.985).clamp(target, 37.);
         // 用减负前后两档的实测比值估算恢复所需余量。场景变轻时仍能提前恢复。
         // 减负后仍不流畅时，不把后续的场景负载下降算作本档收益。
@@ -217,22 +227,22 @@ impl Meter {
         {
             // 刷新率封顶时高帧率不代表还有余量。保留约一帧的估算误差，
             // 超过显示上限时由稳定窗口试升，不能把门槛截断到刷新率以内。
-            self.restore_floor = self.restore_floor.max((target + 1.) * fps / previous);
+            *floor = floor.max((target + 1.) * fps / previous);
             // 首个窗口可能仍在编译管线。只取前三个窗口的最高帧率，之后场景变轻仍可恢复。
             if remaining > 1 {
                 self.before_reduction = Some((previous, remaining - 1));
             }
         }
-        let restore = normal.max(self.restore_floor);
+        let restore = normal.max(*floor);
         // 限帧或垂直同步可能掩盖余量。代价大的档位每分钟仍有一次稳定试升机会。
-        let retry_windows = if self.restore_floor > normal { 80 } else { 32 };
+        let retry_windows = if *floor > normal { 80 } else { 32 };
         self.slow = if fps + 0.00001 < target || uneven { self.slow.saturating_add(1) } else { 0 };
         self.fast = if fps >= restore && !uneven && self.hold == 0. { self.fast.saturating_add(1) } else { 0 };
         // 垂直同步限制在 30 Hz 时永远达不到 37 FPS，长时间稳定才试升。
         self.steady = if self.hold == 0. && !uneven && fps + 0.00001 >= target {
             self.steady.saturating_add(1)
         } else { 0 };
-        let next = if self.slow >= 2 && level.0 < 5 {
+        let next = if (self.slow >= 2 || still_overloaded) && level.0 < 5 {
             if self.hold > 0. {
                 self.hold = 30.;
             }
@@ -243,11 +253,13 @@ impl Meter {
         } else {
             return None;
         };
-        self.reset_window();
+        self.reset_samples();
         if next > level.0 {
+            self.restore_floor[next as usize] = 0.;
             self.before_reduction = Some((fps, 3));
         }
-        self.elapsed = -0.5;
+        // 还有减负空间且严重低帧时才缩短空窗，末档和试升保留半秒稳定时间。
+        self.elapsed = if next > level.0 && next < 5 && severe { -0.125 } else { -0.5 };
         Some((EffectLevel(next), fps))
     }
 }
@@ -362,6 +374,37 @@ mod tests {
     }
 
     #[test]
+    fn sustained_overload_rechecks_each_reduction_without_waiting_half_a_second() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
+        run(&mut meter, &mut level, 5, 18., None);
+        assert_eq!(level.0, 0);
+        run(&mut meter, &mut level, 5, 18., None);
+        assert_eq!(level.0, if NATIVE_POST_EFFECTS { 1 } else { 2 });
+        for _ in level.0..5 {
+            let before = level.0;
+            run(&mut meter, &mut level, 8, 18., None);
+            assert_eq!(level.0, before + 1);
+        }
+        run(&mut meter, &mut level, 120, 34., None);
+        assert_eq!(level.0, 5);
+    }
+
+    #[test]
+    fn a_recovered_view_or_a_single_stall_stops_fast_reductions() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(2));
+        run(&mut meter, &mut level, 10, 18., None);
+        assert_eq!(level.0, 3);
+        run(&mut meter, &mut level, 12, 30., None);
+        run(&mut meter, &mut level, 1, 2., None);
+        run(&mut meter, &mut level, 60, 30., None);
+        assert_eq!(level.0, 3);
+        run(&mut meter, &mut level, 5, 18., None);
+        assert_eq!(level.0, 3);
+        run(&mut meter, &mut level, 60, 30., None);
+        assert_eq!(level.0, 3);
+    }
+
+    #[test]
     fn a_thirty_frame_cap_still_reacts_to_sustained_twenty_nine() {
         let (mut meter, mut level) = (Meter::default(), EffectLevel::default());
         run(&mut meter, &mut level, 400, 29.97, Some(30.));
@@ -425,6 +468,23 @@ mod tests {
             run(&mut meter, &mut level, 1700, 59.94, None);
             assert_eq!(level.0, 4);
         }
+    }
+
+    #[test]
+    fn a_deeper_reduction_preserves_the_cost_of_an_expensive_pass() {
+        let (mut meter, mut level) = (Meter::default(), EffectLevel(3));
+        run(&mut meter, &mut level, 40, 24., None);
+        run(&mut meter, &mut level, 220, 58., None);
+        assert_eq!(level.0, 4);
+        run(&mut meter, &mut level, 72, 28., None);
+        assert_eq!(level.0, 5);
+        run(&mut meter, &mut level, 110, 34., None);
+        run(&mut meter, &mut level, 1500, 60., None);
+        assert_eq!(level.0, 4);
+        // 更换视图以后不再沿用上个视图的代价。
+        meter.reset_window();
+        run(&mut meter, &mut level, 410, 60., None);
+        assert_eq!(level.0, 3);
     }
 
     #[test]

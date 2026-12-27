@@ -19,7 +19,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_render = "0.4.7"
+bevy_mmo_render = "0.4.8"
 ```
 
 ## Shader paths
@@ -54,7 +54,10 @@ to the scene sun if it supports dynamic shadows. Use `EffectLevel` for reflectio
 size and enablement. The full post plugin already installs the controller.
 
 Two consecutive 0.75 s windows below 30 FPS or with frequent late frames reduce
-effects by one step. Severe stalls shorten the window. A stable 30 Hz display
+effects by one step. Severe stalls shorten the window. If the first window after
+a severe reduction is still severely overloaded, the next reduction can follow
+after that window. The controller keeps the measured cost of each step across
+deeper reductions until the view or frame cap changes. A stable 30 Hz display
 can try a higher setting after 32 windows. When a reduction produces a large
 gain, the controller uses the measured FPS ratio to estimate the headroom
 needed to restore that effect and waits 80 stable windows for a blind retry.
