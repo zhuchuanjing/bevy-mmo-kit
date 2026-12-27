@@ -93,6 +93,29 @@ async function testTouchPassword(browser) {
         assert.deepEqual(await page.evaluate(() => proxyBlur), [true, false]);
         await page.evaluate(() => window.read(7, 0, 0, 1, true));
         assert.equal(await proxy.getAttribute("type"), "text");
+        await proxy.focus();
+        await page.evaluate(() => {
+            window.keys = [];
+            for (const type of ["keydown","keyup"]) {
+                document.querySelector("canvas").addEventListener(type, e => keys.push([type,e.code]));
+            }
+        });
+        const session = await page.context().newCDPSession(page);
+        await session.send("Input.imeSetComposition", {text:"zhou", selectionStart:4, selectionEnd:4});
+        assert.deepEqual(await page.evaluate(() => read(7, 0, 0, 1, true)), [true, "zhou"]);
+        assert.equal(await proxy.inputValue(), "zhou");
+        await proxy.evaluate(input => input.dispatchEvent(new KeyboardEvent("keydown", {code:"Enter", isComposing:true})));
+        await session.send("Input.insertText", {text:"舟"});
+        await page.keyboard.type("12");
+        const edits = await page.evaluate(() => read(7, 0, 0, 1, true));
+        assert.deepEqual(edits.slice(-8), [true, "", false, "舟", false, "1", false, "2"]);
+        assert.equal(edits.filter(item => item === false).length, 3);
+        assert.equal(await proxy.inputValue(), "");
+        await session.detach();
+        for (const key of ["Enter","Tab","Escape"]) await page.keyboard.press(key);
+        assert.deepEqual(await page.evaluate(() => keys),
+            ["Enter","Tab","Escape"].flatMap(key => [["keydown",key],["keyup",key]]));
+        assert(await proxy.evaluate(input => document.activeElement === input));
         await page.evaluate(() => window.read(8, 0, 0, 1, false));
         assert.equal(await proxy.getAttribute("type"), "password");
         assert.equal(await proxy.evaluate(input => input === document.activeElement), true);

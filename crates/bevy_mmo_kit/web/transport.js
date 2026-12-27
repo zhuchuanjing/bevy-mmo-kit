@@ -184,6 +184,27 @@ export function createTextInput(canvas, displayScale = () => 1) {
             "opacity:0;font-size:16px;pointer-events:none;z-index:-1";
         document.body.append(input);
         proxy = input;
+        // 焦点在代理时，画布收不到提交、取消与切换控件的按键。组合选词仍交给输入法。
+        const forwarded = new Set();
+        for (const type of ["keydown", "keyup"]) {
+            input.addEventListener(type, event => {
+                const code = event.code || event.key;
+                if (type === "keydown") {
+                    if (!field || composing || event.isComposing || event.keyCode === 229 ||
+                        !["Enter", "NumpadEnter", "Escape", "Tab"].includes(code)) return;
+                    forwarded.add(code);
+                } else if (!forwarded.delete(code)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                canvas.dispatchEvent(new KeyboardEvent(type, event));
+            });
+        }
+        input.addEventListener("blur", () => {
+            for (const code of forwarded) {
+                canvas.dispatchEvent(new KeyboardEvent("keyup", {code, key: code === "NumpadEnter" ? "Enter" : code, bubbles: true}));
+            }
+            forwarded.clear();
+        });
         input.addEventListener("keydown", event => {
             if (!field || composing || event.isComposing) return;
             const shortcut = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
@@ -225,11 +246,12 @@ export function createTextInput(canvas, displayScale = () => 1) {
             if (event.data) edits.push(false, event.data);
             input.value = "";
         });
-        input.addEventListener("input", () => {
+        input.addEventListener("input", event => {
+            // 预编辑期间改写 value 会使 Chromium 丢失组合区，后续收不到 compositionend。
+            if (composing || event.isComposing) return;
             const value = input.value;
             input.value = "";
-            // 组合期间的中间态由 compositionupdate 交付，这里只收最终文字。
-            if (field && !composing && value) edits.push(allowIme ? false : "paste", value);
+            if (field && value) edits.push(allowIme ? false : "paste", value);
         });
     }
 
