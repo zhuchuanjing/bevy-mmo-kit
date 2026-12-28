@@ -402,3 +402,155 @@ export function unpackBatch(files, name, data, parts) {
     if (start + size !== data.length) throw Error(name + " 分包长度错误 " + data.length);
     for (const [key, offset, length] of parts) files.set(key, data.subarray(offset, offset + length));
 }
+
+// 逐块读取，任何一块到达都刷新停滞计时；没有流式响应时退回整体读取。
+async function readAll(response, touch) {
+    if (!response.body) return new Uint8Array(await response.arrayBuffer());
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        total += value.byteLength;
+        touch();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return bytes;
+}
+
+export async function verifyBytes(key, bytes, expected) {
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+    if (expected !== hex) throw Error(key + " 摘要不符 " + hex + "，预期 " + expected);
+}
+
+// 每个入口共用一个队列。相同的读取与校验条件共用请求，结果的存续由场景决定。
+export function createAssetLoader({fetch: request = globalThis.fetch.bind(globalThis),
+    concurrency = 6, attempts = 3, stallMs = 20000, onRetry} = {}) {
+    for (const [field, n] of Object.entries({concurrency, attempts, stallMs})) {
+        if (!Number.isSafeInteger(n) || n <= 0) throw Error(field + " 必须为正整数，实际 " + n);
+    }
+    const pending = new Map(), queue = [];
+    let active = 0;
+    async function run(url, {size, sha256, cache}) {
+        if (active >= concurrency) await new Promise(resolve => queue.push(resolve));
+        else active++;
+        try {
+            for (let attempt = 1; ; attempt++) {
+                const controller = new AbortController();
+                let timer;
+                const arm = () => {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => controller.abort(Error(url + " 传输停滞 " + stallMs + " 毫秒")), stallMs);
+                };
+                try {
+                    arm();
+                    const response = await request(url, {signal: controller.signal, cache});
+                    if (!response.ok) {
+                        controller.abort();
+                        throw Error(url + " 请求失败 " + response.status);
+                    }
+                    const bytes = await readAll(response, arm);
+                    if (size !== undefined && bytes.length !== size)
+                        throw Error(url + " 长度 " + bytes.length + " 与清单的 " + size + " 不符");
+                    if (sha256 !== undefined) await verifyBytes(url, bytes, sha256);
+                    return bytes;
+                } catch (error) {
+                    if (attempt >= attempts) throw error;
+                    onRetry?.(url, attempt, error);
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+        } finally {
+            if (queue.length) queue.shift()();
+            else active--;
+        }
+    }
+    return (url, options = {}) => {
+        const key = JSON.stringify([url, options.size, options.sha256, options.cache]);
+        if (!pending.has(key)) pending.set(key, run(url, options).finally(() => pending.delete(key)));
+        return pending.get(key);
+    };
+}
+
+// 按目录复用静态阻挡。编号以外的字节（含尺寸）必须完全相同。
+export class AssetCache {
+    files = new Map();
+    #groups = new Map();
+    #ids = new Map();
+
+    get(key) {
+        const bytes = this.files.get(key);
+        if (!bytes || !this.#ids.has(key)) return bytes;
+        const copy = new Uint8Array(bytes);
+        new DataView(copy.buffer).setUint32(0, this.#ids.get(key), true);
+        return copy;
+    }
+
+    put(key, bytes) {
+        this.#ids.delete(key);
+        const match = bytes.length >= 8 && /^(.*\/)?blocking-(\d+)\.bin$/.exec(key);
+        if (match && new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true) === Number(match[2])) {
+            const scope = (match[1] ?? "") + bytes.length;
+            const group = this.#groups.get(scope) ?? new Set();
+            for (const name of group) {
+                const base = this.files.get(name);
+                if (!base || name === key || base.length !== bytes.length) continue;
+                let i = 4;
+                while (i < bytes.length && base[i] === bytes[i]) ++i;
+                if (i !== bytes.length) continue;
+                this.files.set(key, base);
+                this.#ids.set(key, Number(match[2]));
+                return true;
+            }
+            group.add(key);
+            this.#groups.set(scope, group);
+        }
+        this.files.set(key, bytes);
+        return false;
+    }
+
+    unpack(name, bytes, parts) {
+        const entries = new Map();
+        unpackBatch(entries, name, bytes, parts);
+        let compact = false;
+        for (const [key, data] of entries) if (this.put(key, data)) compact = true;
+        if (!compact) return;
+        // 同一包可能有多套索引，复制仍被引用的区间时保留别名。
+        const copies = new Map();
+        for (const key of entries.keys()) {
+            const data = this.files.get(key);
+            if (data.buffer !== bytes.buffer) continue;
+            const range = data.byteOffset + ":" + data.length;
+            if (!copies.has(range)) copies.set(range, new Uint8Array(data));
+            this.files.set(key, copies.get(range));
+        }
+    }
+}
+
+// 独立入口按摘要索引一组资源。大文件及单独成组的文件沿用同一下载队列。
+export async function loadDigestBatches(index, download, base = "/") {
+    const stages = {all: index.files};
+    const pending = prepareBatches({...index, stages}, () => true, () => true);
+    const files = new Map();
+    await Promise.all(stages.all.map(async ([name, size]) => {
+        const parts = pending.get(name);
+        const path = parts ? name : "batches/" + name + ".bin";
+        const sha256 = parts ? name.slice("batches/".length, -4) : name;
+        const bytes = await download(base + path, {size, sha256});
+        if (!parts) files.set(name, bytes);
+        else {
+            unpackBatch(files, name, bytes, parts);
+            await Promise.all(parts.map(([key]) => verifyBytes(key, files.get(key), key)));
+        }
+    }));
+    return files;
+}

@@ -50,6 +50,8 @@ test("分包到达即解包，阶段下载与按需读取共享请求", async t 
         });
         let result;
         await game.start(async () => {
+            await game.loadStage("login");
+            if (game.files.has("packed")) throw Error("重复保留整包");
             const [response] = await Promise.all([fetch("/assets/astc/ui.ktx2"), game.loadStage("ui")]);
             const bytes = await response.arrayBuffer();
             await fetch("/assets/bc/ui.ktx2");

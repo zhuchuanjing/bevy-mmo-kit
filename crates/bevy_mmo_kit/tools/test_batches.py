@@ -1,6 +1,7 @@
+import hashlib
 import unittest
 
-from .batches import chunks, web_batches
+from .batches import chunks, digest_batches, web_batches
 
 
 class Batches(unittest.TestCase):
@@ -19,3 +20,17 @@ class Batches(unittest.TestCase):
                     stage=lambda tag: tag != "skip", group=lambda key: None if key == "h" else "ab" if key < "c" else "cd" if key < "e" else "efg")
         self.assertEqual(output, [b"xx"])
         self.assertEqual(list(manifest["web_batches"].values()), [[[0, 1], [2, 3], [5, 6]]])
+
+    def test_digest_alias_and_loose_file(self):
+        data = {"a": b"a", "b": b"b", "c": b"a", "other": b"long"}
+        hashes = {k: hashlib.sha256(v).hexdigest() for k, v in data.items()}
+        out = {}
+        def pack():
+            return digest_batches(hashes, data.__getitem__, out.__setitem__, group=lambda _: 0, limit=4)
+        index = pack()
+        self.assertEqual(len(index["files"]), 3)
+        self.assertEqual(list(index["web_batches"].values()), [[[0, 1]]])
+        self.assertEqual(list(out.values()), [b"ab", b"long"])
+        data["c"] = b"x"
+        with self.assertRaisesRegex(ValueError, "c 长度"):
+            pack()

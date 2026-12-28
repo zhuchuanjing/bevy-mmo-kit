@@ -14,14 +14,9 @@ const entryParams = new URL(import.meta.url).searchParams;
 const scriptVersion = entryParams.get("v");
 const assetVersion = entryParams.get("a") || scriptVersion;
 const script = file => scriptVersion ? file + "?v=" + encodeURIComponent(scriptVersion) : file;
-const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend, prepareWebGL2, prepareBatches, unpackBatch}, {audioSupport, audioBridge}] =
+const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend, prepareWebGL2, prepareBatches, AssetCache, createAssetLoader}, {audioSupport, audioBridge}] =
     await Promise.all([import(script("./transport.js")), import(script("./backend.js")), import(script("./audio.js"))]);
 const versioned = url => assetVersion ? url + (url.includes("?") ? "&" : "?") + "v=" + assetVersion : url;
-
-// 单个文件这么久没有任何新字节就算卡住，重连重试。取资源没有超时的话，
-// 一个挂住的请求会让整张图永远停在“正在进入”。
-const STALL_MS = 20000;
-const ATTEMPTS = 3;
 
 // 进入登录场景前卡住超过这么久，就把诊断面板弹出来。只弹面板、不判失败：
 // 引擎可能只是慢，failure() 会关掉传输并停在提示页，那样就再也进不去了。
@@ -254,7 +249,8 @@ export function createPage(config) {
     const progress = document.querySelector(dom.progress ?? "progress");
     const canvas = document.querySelector(dom.canvas ?? "#game");
     const displayScale = fitResolution(canvas);
-    const files = new Map();
+    const assets = new AssetCache();
+    const files = assets.files;
     // 贴图发了两套：ASTC 4×4 与 BC7。设备支持哪一套就只取那一套，清单与引擎里的键统一按套改写。
     // 只有 KTX2 有两套；enhanced/ 下的其它文件（如榕树透明度缓存 canopy-alpha.bin）只有一份，键不能改写。
     let textureSet = "astc";
@@ -539,7 +535,7 @@ export function createPage(config) {
         // 本机静态服明确给出认证模式。已发布站点由完整游戏端点和站点配置决定。
         platform_required: () => manifest.platformLogin ?? (Boolean(manifest.game) ||
             !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)),
-        file: key => files.get(textureKey(key)),
+        file: key => assets.get(textureKey(key)),
         ...audioBridge(sharedAudio),
         ready() {
             readyDone = true;
@@ -678,7 +674,7 @@ export function createPage(config) {
         if (url.origin === location.origin && assetPrefix &&
             (options?.method || input.method || "GET") === "GET") {
             const key = textureKey(decodeURIComponent(url.pathname.slice(assetPrefix.length)));
-            const bytes = files.get(key);
+            const bytes = assets.get(key);
             if (bytes) return Promise.resolve(responseFor(bytes));
             if (retained.has(key)) return loadFile(key, retained.get(key)).then(responseFor);
             // 内存里没有的资源按改写后的键取，对象存储与本机入口都一样。
@@ -689,72 +685,29 @@ export function createPage(config) {
         return networkFetch(input, options);
     };
 
-    // 逐块读取，任何一块到达都刷新停滞计时；没有流式响应时退回整体读取。
-    async function readAll(response, touch) {
-        if (!response.body) return new Uint8Array(await response.arrayBuffer());
-        const reader = response.body.getReader();
-        const chunks = [];
-        let total = 0;
-        for (;;) {
-            const {done, value} = await reader.read();
-            if (done) break;
-            chunks.push(value);
-            total += value.byteLength;
-            touch();
-        }
-        const bytes = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-        }
-        return bytes;
-    }
-
-    async function fetchResource(key, size) {
-        const object = manifest.resource_overrides?.[key] ?? key;
-        const url = resourceBase ? resourceBase + "/" + object : "/assets/" + object;
-        let last;
-        for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
-            const controller = new AbortController();
-            let timer;
-            const arm = () => {
-                clearTimeout(timer);
-                timer = setTimeout(() => controller.abort(new Error("传输停滞 " + STALL_MS / 1000 + " 秒")), STALL_MS);
-            };
-            try {
-                arm();
-                const response = await networkFetch(url, {signal: controller.signal, cache: cacheMode(object)});
-                if (!response.ok) throw new Error(key + " 请求失败 " + response.status);
-                const bytes = await readAll(response, arm);
-                if (size !== undefined && bytes.byteLength !== size) {
-                    throw new Error(key + " 长度 " + bytes.byteLength + " 与清单的 " + size + " 不符");
-                }
-                return bytes;
-            } catch (error) {
-                last = error;
-                if (attempt < ATTEMPTS && stageLabel) {
-                    status.textContent = stageLabel + " · 重试 " + key + "（第 " + attempt + " 次）";
-                }
-            } finally {
-                clearTimeout(timer);
-            }
-        }
-        throw last;
-    }
+    const download = createAssetLoader({
+        fetch: networkFetch,
+        onRetry(url, attempt) {
+            if (stageLabel) status.textContent = stageLabel + " · 重试 " + url + "（第 " + attempt + " 次）";
+        },
+    });
 
     // 阶段里的文件逐个取回。清单给出每个阶段的文件与原始字节数。
     // 预载与登录可能同时请求同一模型。校验成功后才写入内存，失败时允许下次登录重试。
     const loading = new Map();
     function loadFile(key, size) {
         if (!loading.has(key)) {
-            const promise = fetchResource(key, size).then(bytes => {
+            const object = manifest.resource_overrides?.[key] ?? key;
+            const url = resourceBase ? resourceBase + "/" + object : "/assets/" + object;
+            const promise = download(url, {size, cache: cacheMode(object)}).then(bytes => {
                 const parts = batches?.get(key);
                 if (parts) {
-                    unpackBatch(files, key, bytes, parts);
-                    batches.delete(key);
+                    assets.unpack(key, bytes, parts);
+                    // 只记完成状态，不再通过包名引用整包。
+                    batches.set(key, null);
+                } else {
+                    assets.put(key, bytes);
                 }
-                files.set(key, bytes);
                 return bytes;
             }).finally(() => loading.delete(key));
             loading.set(key, promise);
@@ -782,7 +735,7 @@ export function createPage(config) {
         async function worker() {
             while (cursor < entries.length) {
                 const [key, size] = entries[cursor++];
-                if (!files.has(key)) await loadFile(key, size);
+                if (!files.has(key) && batches?.get(key) !== null) await loadFile(key, size);
                 if (tracked) {
                     done++;
                     received += size;
@@ -827,7 +780,7 @@ export function createPage(config) {
 
     // 用登录页本身的贴图顶层绘制启动画面，不等待 Wasm 编译或地图请求。
     async function showLogin(backend) {
-        const bytes = files.get(textureKey(manifest.cover));
+        const bytes = assets.get(textureKey(manifest.cover));
         const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
         const w = header.getUint32(20,true), h = header.getUint32(24,true);
         const width = Math.ceil(w/4)*4, height = Math.ceil(h/4)*4;

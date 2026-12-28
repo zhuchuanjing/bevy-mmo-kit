@@ -60,3 +60,32 @@ def web_batches(manifest, read, save, *, stage, group, limit=LIMIT):
                 save(name, data)
             batches.setdefault(name, []).append([indices[key] for key, _, _ in parts])
     manifest["web_batches"] = batches
+
+
+def digest_batches(hashes, read, save, *, group, limit=LIMIT):
+    """按摘要复用多路径文件，返回独立网页入口可直接加载的分包索引。"""
+    keys, entries = {}, []
+    for key, digest in hashes.items():
+        data = read(key)
+        actual = hashlib.sha256(data).hexdigest()
+        if digest != actual or not data:
+            raise ValueError(f"{key} 长度 {len(data)}，摘要 {actual}，预期 {digest}")
+        if digest not in keys:
+            keys[digest] = key
+            entries.append([digest, len(data)])
+
+    def checked(digest):
+        data = read(keys[digest])
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{keys[digest]} 打包时内容已变更，预期 {digest}")
+        return data
+
+    manifest = {"files": entries, "stages": {"all": entries}}
+    web_batches(manifest, checked, save, stage=lambda _: True,
+                group=lambda digest: group(keys[digest]), limit=limit)
+    packed = {i for lists in manifest["web_batches"].values() for row in lists for i in row}
+    for i, (digest, _) in enumerate(entries):
+        if i not in packed:
+            save(f"batches/{digest}.bin", checked(digest))
+    del manifest["stages"]
+    return manifest
