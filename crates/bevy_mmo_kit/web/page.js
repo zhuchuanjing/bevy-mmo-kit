@@ -14,7 +14,7 @@ const entryParams = new URL(import.meta.url).searchParams;
 const scriptVersion = entryParams.get("v");
 const assetVersion = entryParams.get("a") || scriptVersion;
 const script = file => scriptVersion ? file + "?v=" + encodeURIComponent(scriptVersion) : file;
-const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend, prepareWebGL2, prepareBatches, AssetCache, createAssetLoader}, {audioSupport, audioBridge}] =
+const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend, prepareWebGL2, prepareBatches, AssetCache, createAssetLoader, canvasFont}, {audioSupport, audioBridge}] =
     await Promise.all([import(script("./transport.js")), import(script("./backend.js")), import(script("./audio.js"))]);
 const versioned = url => assetVersion ? url + (url.includes("?") ? "&" : "?") + "v=" + assetVersion : url;
 
@@ -501,6 +501,7 @@ export function createPage(config) {
     }
 
     const bridge = {
+        ...(config.fontWidthCount ? canvasFont(() => document.createElement("canvas"), config.fontWidthCount) : {}),
         text_edits, load_scene, map_ready,
         take_mouse_cancellation() {
             const cancelled = mouseCancelled;

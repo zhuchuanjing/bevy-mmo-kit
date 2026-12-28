@@ -69,3 +69,26 @@ test("同内容不同切分共用缓冲区，长度异常不会写入部分资�
     assert.equal(cache.get("b").buffer,bytes.buffer);
     assert.equal(cache.get("d").buffer,bytes.buffer);
 });
+
+test("系统字体延迟创建画布，跨行字格只读回一次", async () => {
+    const {canvasFont} = await backend;
+    let reads = 0, draws = 0;
+    const ctx = {
+        measureText() { return {width: 52.5}; },
+        clearRect() {},
+        fillText() { draws++; },
+        getImageData(x,y,w,h) {
+            reads++;
+            assert.deepEqual([w,h],[512,128]);
+            const data = new Uint8Array(w*h*4);
+            data[3] = 100;
+            data[64*w*4+3] = 200;
+            return {data};
+        },
+    };
+    const font = canvasFont(() => ({width:0,height:0,getContext:()=>ctx}), 128);
+    assert.equal(font.font_pixels(16,64,[]).length,0);
+    assert.equal(font.font_widths()[65],525);
+    const mask = font.font_pixels(16,64,new Uint16Array(9*3));
+    assert.deepEqual([draws,reads,mask.length,mask[0],mask[8*64*64]],[9,1,9*64*64,100,200]);
+});

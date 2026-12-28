@@ -12,3 +12,4 @@ pub mod role_preview;
 pub mod role_sphere;
 pub mod locomotion;
 pub mod shaders;
+pub mod assembly;

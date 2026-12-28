@@ -554,3 +554,49 @@ export async function loadDigestBatches(index, download, base = "/") {
     }));
     return files;
 }
+
+// 使用宿主默认字体，按行批量读回新字格的透明度。
+export function canvasFont(createCanvas, count = 256) {
+    let canvas, ctx;
+    function prepare(w, h, size) {
+        if (!canvas) canvas = createCanvas();
+        if (canvas.width < w) canvas.width = w;
+        if (canvas.height < h) canvas.height = h;
+        if (!ctx) ctx = canvas.getContext("2d", {willReadFrequently: true});
+        ctx.font = size + "px sans-serif";
+        ctx.fillStyle = "#fff";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+    }
+    return {
+        font_widths() {
+            prepare(1, 1, 100);
+            const widths = new Uint16Array(count);
+            for (let c = 32; c < widths.length; c++) widths[c] = Math.round(ctx.measureText(String.fromCharCode(c)).width * 10);
+            return widths;
+        },
+        font_pixels(size, side, cells) {
+            const count = cells.length / 3;
+            if (!count) return new Uint8Array();
+            const cols = Math.min(count, Math.max(1, Math.floor(512 / side)));
+            const w = cols * side, h = Math.ceil(count / cols) * side;
+            prepare(w, h, size);
+            ctx.clearRect(0, 0, w, h);
+            for (let i = 0; i < count; i++) {
+                ctx.fillText(String.fromCharCode(cells[i*3]), i % cols * side + cells[i*3+1],
+                    Math.floor(i / cols) * side + cells[i*3+2]);
+            }
+            const data = ctx.getImageData(0, 0, w, h).data;
+            const mask = new Uint8Array(count * side * side);
+            let pos = 0;
+            for (let i = 0; i < count; i++) {
+                const start = Math.floor(i / cols) * side * w + i % cols * side;
+                for (let y = 0; y < side; y++) {
+                    let off = 4 * (start + y * w) + 3;
+                    for (let x = 0; x < side; x++, off += 4) mask[pos++] = data[off];
+                }
+            }
+            return mask;
+        },
+    };
+}

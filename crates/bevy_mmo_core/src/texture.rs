@@ -24,6 +24,66 @@ pub fn astc(name: &str, bytes: &[u8], layers: u32, anisotropy: u16) -> Result<Im
     Ok(image)
 }
 
+/// 按原始 mip 顺序拆成两个非空二维数组。拆分完成后再处理各自的图形后端兼容层。
+pub fn split_mip_array(name: &str, mut image: Image, first: u32) -> Result<(Image, Image), String> {
+    let desc = &image.texture_descriptor;
+    let layers = desc.size.depth_or_array_layers;
+    if desc.dimension != TextureDimension::D2 || desc.sample_count != 1 || image.data_order != TextureDataOrder::MipMajor
+        || first == 0 || first >= layers || desc.mip_level_count == 0
+    {
+        return Err(format!("贴图 {name} 需要按 mip 存放的二维数组，实际 {:?} {:?}，分界 {first}", desc.size, image.data_order));
+    }
+    let bytes = image.data.take().ok_or_else(|| format!("贴图 {name} 缺少数组数据"))?;
+    let (bw, bh) = desc.format.block_dimensions();
+    let block = desc.format.block_copy_size(None).ok_or_else(|| format!("贴图 {name} 无法计算块大小"))?;
+    let capacity = bytes.len() / layers as usize * first as usize;
+    let mut left = Vec::with_capacity(capacity);
+    let mut right = Vec::with_capacity(bytes.len() - capacity);
+    let mut remaining = bytes.as_slice();
+    for mip in 0..desc.mip_level_count {
+        let size = desc.size.mip_level_size(mip, desc.dimension);
+        let length = [size.width.div_ceil(bw), size.height.div_ceil(bh), block, layers]
+            .into_iter().try_fold(1usize, |n, d| n.checked_mul(d as usize))
+            .ok_or_else(|| format!("贴图 {name} 第 {mip} 级长度溢出"))?;
+        let level = remaining.split_off(..length).ok_or_else(|| format!("贴图 {name} 第 {mip} 级需要 {length} 字节，剩余 {}", remaining.len()))?;
+        let (a, b) = level.split_at(length / layers as usize * first as usize);
+        left.extend_from_slice(a);
+        right.extend_from_slice(b);
+    }
+    if !remaining.is_empty() {
+        return Err(format!("贴图 {name} 数组末尾多出 {} 字节", remaining.len()));
+    }
+    let mut a = image.clone();
+    for (part, count, data) in [(&mut a, first, left), (&mut image, layers - first, right)] {
+        part.texture_descriptor.size.depth_or_array_layers = count;
+        part.data = Some(data);
+        let view = part.texture_view_descriptor.get_or_insert_default();
+        view.dimension = Some(TextureViewDimension::D2Array);
+        view.base_array_layer = 0;
+        view.array_layer_count = Some(count);
+    }
+    Ok((a, image))
+}
+
+/// 单层权重图或颜色图仍绑定为二维数组。WebGL2 依靠物理层数选择纹理目标。
+pub fn single_layer_array(name: &str, mut image: Image, webgl2: bool) -> Result<Image, String> {
+    let desc = &mut image.texture_descriptor;
+    if desc.dimension != TextureDimension::D2 || desc.size.depth_or_array_layers != 1 || desc.sample_count != 1 {
+        return Err(format!("贴图 {name} 需要单层二维图，实际 {:?} {:?}", desc.dimension, desc.size));
+    }
+    let bytes = image.data.as_mut().filter(|b| !b.is_empty()).ok_or_else(|| format!("贴图 {name} 缺少单层数据"))?;
+    if webgl2 {
+        bytes.resize(bytes.len() * 2, 0);
+        image.data_order = TextureDataOrder::LayerMajor;
+        desc.size.depth_or_array_layers = 2;
+    }
+    let view = image.texture_view_descriptor.get_or_insert_default();
+    view.dimension = Some(TextureViewDimension::D2Array);
+    view.base_array_layer = 0;
+    view.array_layer_count = Some(1);
+    Ok(image)
+}
+
 /// WebGL2 会按物理尺寸猜测纹理目标。避免将方形的 6 层倍数二维数组误分配为立方纹理。
 pub fn prepare_webgl_2d_array(name: &str, image: &mut Image) -> Result<(), String> {
     let desc = &image.texture_descriptor;
@@ -158,6 +218,54 @@ pub fn mip_texture(images: &mut Assets<Image>, raw: image::RgbaImage, layers: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_preserves_each_compressed_mip() {
+        use wgpu::{AstcBlock, AstcChannel};
+        for format in [TextureFormat::Bc7RgbaUnormSrgb, TextureFormat::Astc { block: AstcBlock::B4x4, channel: AstcChannel::UnormSrgb }] {
+            let mut image = Image::new_uninit(Extent3d { width: 8, height: 4, depth_or_array_layers: 6 },
+                TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
+            image.data_order = TextureDataOrder::MipMajor;
+            image.texture_descriptor.mip_level_count = 4;
+            let mut data = Vec::new();
+            for level in 0..4 {
+                for layer in 0..6 {
+                    data.extend(std::iter::repeat_n(10 * level + layer, if level == 0 { 32 } else { 16 }));
+                }
+            }
+            image.data = Some(data);
+            assert!(split_mip_array("图", image.clone(), 6).is_err());
+            let (a, b) = split_mip_array("图", image.clone(), 3).unwrap();
+            for (i, part) in [a, b].iter().enumerate() {
+                assert_eq!(part.texture_descriptor.size.depth_or_array_layers, 3);
+                assert_eq!(part.texture_view_descriptor.as_ref().unwrap().array_layer_count, Some(3));
+                let bytes = part.data.as_ref().unwrap();
+                assert_eq!(bytes.len(), 240);
+                for (mip, offset) in [0, 96, 144, 192].into_iter().enumerate() {
+                    for layer in 0..3 {
+                        let n = if mip == 0 { 32 } else { 16 };
+                        let start = offset + layer * n;
+                        assert!(bytes[start..start+n].iter().all(|&v| v as usize == 10*mip + i*3 + layer));
+                    }
+                }
+            }
+            image.data.as_mut().unwrap().pop();
+            assert!(split_mip_array("图", image, 3).is_err());
+        }
+    }
+
+    #[test]
+    fn single_layer_keeps_logical_size_and_original_bytes() {
+        for gl in [false, true] {
+            let image = linear_rgba("权重", vec![7; 16], 2, 2, 1).unwrap();
+            let result = single_layer_array("权重", image, gl).unwrap();
+            assert_eq!(result.texture_descriptor.size.depth_or_array_layers, if gl { 2 } else { 1 });
+            assert_eq!(result.texture_view_descriptor.unwrap().array_layer_count, Some(1));
+            let data = result.data.unwrap();
+            assert_eq!(data[..16], [7; 16]);
+            assert_eq!(data[16..], vec![0; if gl { 16 } else { 0 }]);
+        }
+    }
+
     #[test]
     fn keep_all_linear_channels() {
         let source: Vec<_> = (0..=255).cycle().take(3 * 256).collect();

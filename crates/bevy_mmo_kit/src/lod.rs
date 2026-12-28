@@ -36,6 +36,22 @@ pub struct LodPlugin;
 #[derive(Component)]
 pub struct ActorMesh;
 
+/// 远处角色的稳定采样编号。只标记参与分档的模型，独立预览和本地角色可保持原始网格。
+#[derive(Component)]
+pub struct RemoteActor(pub u64);
+
+/// 等待分件和描边实体创建完成后一起登记，保证两遍绘制使用同一套几何。
+pub fn tag_actor(cmd: &mut Commands, root: Entity, id: u64) {
+    cmd.entity(root).insert(RemoteActor(id));
+    cmd.queue(move |world: &mut World| {
+        let mut query = world.query::<&Children>();
+        let parts: Vec<_> = query.query(world).iter_descendants(root).filter(|id| world.get::<Mesh3d>(*id).is_some()).collect();
+        for part in parts {
+            world.entity_mut(part).insert(ActorMesh);
+        }
+    });
+}
+
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PostUpdate, residency::update.before(prepare).before(TransformSystems::Propagate)
@@ -180,6 +196,8 @@ type Materials<'a> = (
     Option<&'a MeshMaterial3d<ExtendedTerrain>>,
     Option<&'a MeshMaterial3d<Grass>>,
     Option<&'a MeshMaterial3d<Surface>>,
+    Option<&'a MeshMaterial3d<crate::toon::Toon>>,
+    Option<&'a MeshMaterial3d<crate::toon::Outline>>,
 );
 
 enum DetailSource {
@@ -192,7 +210,7 @@ fn prepare(
     meshes: Res<Assets<Mesh>>,
     mut shared: Local<HashMap<AssetId<Mesh>, Weak<Levels>>>,
     added: Query<
-        (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Materials),
+        (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Has<ActorMesh>, Materials),
         (Added<Mesh3d>, Or<(With<Landscape>, With<SkinnedMesh>, With<ActorMesh>)>, Without<Gate>, Without<MovingGate>, Without<RenderLayers>),
     >,
 ) {
@@ -203,7 +221,7 @@ fn prepare(
     let mut jobs = Vec::new();
     let mut actor_jobs = HashMap::new();
     let mut pending = Vec::new();
-    for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, (ground, extended, grass, surface)) in &added {
+    for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, actor, (ground, extended, grass, surface, toon, outline)) in &added {
         let kind = if landscape {
             if ground.is_some() || extended.is_some() {
                 Kind::Ground
@@ -218,7 +236,7 @@ fn prepare(
             } else {
                 continue;
             }
-        } else if surface.is_some() {
+        } else if surface.is_some() || (actor && (toon.is_some() || outline.is_some())) {
             Kind::Actor
         } else {
             continue;
@@ -397,6 +415,12 @@ fn switch(
                     proxy.insert(m.clone());
                 }
                 if let Some(m) = mats.3 {
+                    proxy.insert(m.clone());
+                }
+                if let Some(m) = mats.4 {
+                    proxy.insert(m.clone());
+                }
+                if let Some(m) = mats.5 {
                     proxy.insert(m.clone());
                 }
                 proxy.insert((levels.bounds(), NoAutoAabb));
@@ -608,6 +632,26 @@ mod tests {
         let other = app.world().get::<Detail>(other_part).unwrap();
         assert!(Arc::ptr_eq(&detail.levels, &shared.levels));
         assert!(!Arc::ptr_eq(&detail.levels, &other.levels));
+    }
+
+    #[test]
+    fn toon_outline_uses_same_levels_only_for_registered_actors() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, prepare);
+        let world = app.world_mut();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().subdivisions(15).build());
+        let root = world.spawn_empty().id();
+        let body = world.spawn((ChildOf(root), Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Toon>::default())).id();
+        let edge = world.spawn((ChildOf(body), Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Outline>::default(), NotShadowCaster)).id();
+        let local = world.spawn((Mesh3d(mesh), MeshMaterial3d::<crate::toon::Toon>::default())).id();
+        tag_actor(&mut world.commands(), root, 7);
+        world.flush();
+        app.update();
+        let world = app.world();
+        assert_eq!(world.get::<RemoteActor>(root).unwrap().0, 7);
+        assert!(world.get::<Detail>(local).is_none());
+        assert!(Arc::ptr_eq(&world.get::<Detail>(body).unwrap().levels, &world.get::<Detail>(edge).unwrap().levels));
+        assert!(!world.get::<Detail>(edge).unwrap().casts);
     }
 
     #[test]

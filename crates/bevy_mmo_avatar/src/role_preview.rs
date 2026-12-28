@@ -61,29 +61,62 @@ pub struct Preview {
 
 /// 生成预览根节点、离屏镜头与渲染目标。模型由调用方挂到 `root` 下。
 pub fn spawn(cmd: &mut Commands, images: &mut Assets<Image>, size: u32, framing: Framing) -> Preview {
-    let target = images.add(Image::new_target_texture(size, size, TextureFormat::Rgba8UnormSrgb, None));
     let root = cmd.spawn((Transform::default(), Visibility::Inherited)).id();
-    let camera = cmd
-        .spawn((
+    let camera = PreviewCamera {
+        size: UVec2::splat(size),
+        layer: LAYER,
+        order: -1,
+        clear: framing.clear,
+        projection: Projection::custom(Lens(PerspectiveProjection {
+            fov: framing.fov,
+            aspect_ratio: framing.aspect,
+            near: framing.near,
+            far: framing.far,
+            ..default()
+        })),
+        transform: Transform::from_translation(framing.center + framing.facing * framing.distance).looking_at(framing.center, Vec3::Y),
+    };
+    camera.spawn(cmd, images, root)
+}
+
+/// 将离屏镜头挂到现有根节点，矩形目标可使用自动宽高比或固定镜头。
+pub struct PreviewCamera {
+    pub size: UVec2,
+    pub layer: usize,
+    pub order: isize,
+    pub clear: Color,
+    pub projection: Projection,
+    pub transform: Transform,
+}
+
+impl PreviewCamera {
+    pub fn spawn(self, cmd: &mut Commands, images: &mut Assets<Image>, root: Entity) -> Preview {
+        let target = images.add(Image::new_target_texture(self.size.x, self.size.y, TextureFormat::Rgba8UnormSrgb, None));
+        let camera = cmd.spawn((
             ChildOf(root),
             Camera3d::default(),
-            Camera { order: -1, clear_color: ClearColorConfig::Custom(framing.clear), ..default() },
+            Camera { order: self.order, clear_color: ClearColorConfig::Custom(self.clear), ..default() },
             RenderTarget::Image(target.clone().into()),
-            RenderLayers::layer(LAYER),
-            Projection::custom(Lens(PerspectiveProjection {
-                fov: framing.fov,
-                aspect_ratio: framing.aspect,
-                near: framing.near,
-                far: framing.far,
-                ..default()
-            })),
-            Transform::from_translation(framing.center + framing.facing * framing.distance).looking_at(framing.center, Vec3::Y),
+            RenderLayers::layer(self.layer),
+            self.projection,
+            self.transform,
             Tonemapping::None,
             DebandDither::Disabled,
             Msaa::Off,
-        ))
-        .id();
-    Preview { root, camera, target }
+        )).id();
+        Preview { root, camera, target }
+    }
+}
+
+/// 包括根节点和非网格挂件。镜头应挂在模型的同级。
+pub fn tag_tree(cmd: &mut Commands, body: Entity, layer: usize) {
+    cmd.queue(move |world: &mut World| {
+        let mut children = world.query::<&Children>();
+        let descendants: Vec<_> = children.query(world).iter_descendants(body).collect();
+        for entity in std::iter::once(body).chain(descendants) {
+            world.entity_mut(entity).insert(RenderLayers::layer(layer));
+        }
+    });
 }
 
 /// RenderLayers 不沿父级传播。骨骼挂件和特效网格也只允许在离屏镜头中出现。
@@ -117,6 +150,29 @@ impl Spin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangular_target_isolated_and_despawned_with_root() {
+        let mut world = World::new();
+        let mut images = Assets::default();
+        let root = world.spawn_empty().id();
+        let actor = world.spawn(ChildOf(root)).id();
+        let child = world.spawn(ChildOf(actor)).id();
+        let preview = PreviewCamera {
+            size: UVec2::new(80, 48), layer: 7, order: -2, clear: Color::NONE,
+            projection: Projection::default(), transform: Transform::IDENTITY,
+        }.spawn(&mut world.commands(), &mut images, root);
+        tag_tree(&mut world.commands(), actor, 7);
+        world.flush();
+        assert_eq!(images.get(&preview.target).unwrap().size(), UVec2::new(80, 48));
+        assert_eq!(world.get::<Camera>(preview.camera).unwrap().order, -2);
+        for entity in [preview.camera, actor, child] {
+            assert_eq!(world.get::<RenderLayers>(entity), Some(&RenderLayers::layer(7)));
+        }
+        assert!(world.get::<RenderLayers>(root).is_none());
+        world.despawn(root);
+        assert!(world.get_entity(preview.camera).is_err() && world.get_entity(child).is_err());
+    }
 
     #[test]
     fn lens_keeps_the_interface_aspect_ratio() {

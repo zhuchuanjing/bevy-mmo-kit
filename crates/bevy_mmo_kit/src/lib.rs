@@ -3,11 +3,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod desktop;
 pub mod lod;
+pub mod canvas_font;
 pub mod manifest;
 pub mod trail;
 pub mod ambience;
 pub use bevy_mmo_audio::{audio, audio_play, audio_scene};
-pub use bevy_mmo_avatar::{gait, locomotion, motion, peer_motion, pose, role_preview, role_sphere, skin, toon};
+pub use bevy_mmo_avatar::{assembly, gait, locomotion, motion, peer_motion, pose, role_preview, role_sphere, skin, toon};
 pub use bevy_mmo_camera::{camera, camera_probe, view};
 pub use bevy_mmo_core::{curve, original_astc, texture};
 pub use bevy_mmo_fx::{fountain, particle, particle_alpha, prefab, prefab_glass, prefab_glow, prefab_particles, sprite_emitter};
