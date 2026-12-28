@@ -135,3 +135,43 @@ export class Catalog {
         return accepted;
     }
 }
+
+// 保留原文，避免译文再次入队。仅刷新发生变化的子树，切换语言或收到词条后由宿主刷新全部。
+export function observeText(roots, translate, exclude = "") {
+    const original = new WeakMap();
+    const skip = "script,style,select,textarea,[hidden],[contenteditable]" + (exclude ? "," + exclude : "");
+    function update(node, refresh) {
+        if (!node.parentElement || node.parentElement.closest(skip)) return;
+        let row = original.get(node);
+        if (!row || row.shown !== node.data) {
+            row = {source:node.data};
+            original.set(node, row);
+        } else if (!refresh) return;
+        row.shown = translate(row.source);
+        if (row.shown !== node.data) node.data = row.shown;
+    }
+    function scan(root) {
+        if (root.nodeType === Node.TEXT_NODE) return update(root, true);
+        const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let node; node = nodes.nextNode();) update(node, true);
+    }
+    const observer = new MutationObserver(changes => {
+        const added = new Set();
+        for (const change of changes) {
+            if (change.type === "characterData") {
+                if (roots.some(root => root.contains(change.target))) update(change.target, false);
+            } else if (change.type === "attributes") {
+                if (!change.target.hidden) added.add(change.target);
+            } else {
+                for (const node of change.addedNodes) added.add(node);
+            }
+        }
+        for (const node of added) {
+            if (roots.some(root => root.contains(node))) scan(node);
+        }
+    });
+    for (const root of roots) observer.observe(root, {
+        subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["hidden"],
+    });
+    return {refresh: () => roots.forEach(scan), disconnect: () => observer.disconnect()};
+}

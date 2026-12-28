@@ -46,15 +46,16 @@ async function webgpuAdapter() {
 
 // WebGL2 需要 WEBGL_compressed_texture_astc 才能上传 ASTC 贴图，没有时改用 EXT_texture_compression_bptc 的 BC7。
 // 压缩纹理的格式常量挂在扩展对象上，不在 WebGL2 上下文上。
-function webgl2Textures() {
+function webgl2Textures(mobile) {
     const probe = document.createElement("canvas");
     const gl = probe.getContext("webgl2");
     if (!gl) return {textures: undefined, reason: "浏览器没有 WebGL2"};
     try {
+        const quality = mobile === undefined ? {} : {highGraphics: highGraphics(gl, null, mobile)};
         const astc = gl.getExtension("WEBGL_compressed_texture_astc");
-        if (astc && astc.COMPRESSED_RGBA_ASTC_4x4_KHR !== undefined) return {textures: "astc", reason: ""};
+        if (astc && astc.COMPRESSED_RGBA_ASTC_4x4_KHR !== undefined) return {...quality, textures: "astc", reason: ""};
         const bptc = gl.getExtension("EXT_texture_compression_bptc");
-        if (bptc && bptc.COMPRESSED_RGBA_BPTC_UNORM_EXT !== undefined) return {textures: "bc", reason: ""};
+        if (bptc && bptc.COMPRESSED_RGBA_BPTC_UNORM_EXT !== undefined) return {...quality, textures: "bc", reason: ""};
         return {textures: undefined, reason: "WebGL2 既没有 ASTC 也没有 BPTC（BC7）贴图压缩扩展"};
     } finally {
         gl.getExtension("WEBGL_lose_context")?.loseContext();
@@ -87,18 +88,19 @@ export function rememberBackend(backend, storageKey = "bevy_mmo") {
 
 // 返回 {backend: "webgpu" | "webgl2", textures: "astc" | "bc", adapter?}。没有可用后端时 backend 为 undefined，
 // reason 说明两个后端各自缺的是哪一项，入口据此给出能直接照做的提示。
-export async function detectBackend(storageKey = "bevy_mmo", forced = forcedBackend(storageKey)) {
+export async function detectBackend(storageKey = "bevy_mmo", forced = forcedBackend(storageKey), mobile) {
     if (forced === "webgl2") {
-        const gl = webgl2Textures();
-        if (gl.textures) return {backend: "webgl2", textures: gl.textures, reason: "按指定改用 WebGL2", forced: true};
+        const gl = webgl2Textures(mobile);
+        if (gl.textures) return {backend: "webgl2", ...gl, reason: "按指定改用 WebGL2", forced: true};
         return {backend: undefined, reason: "指定用 WebGL2，但" + gl.reason};
     }
     const gpu = await webgpuAdapter();
     if (gpu.adapter) {
-        return {backend: "webgpu", textures: gpu.textures, adapter: gpu.adapter, reason: "", forced: forced === "webgpu"};
+        const quality = mobile === undefined ? {} : {highGraphics: highGraphics(null, gpu.adapter, mobile)};
+        return {backend: "webgpu", ...quality, textures: gpu.textures, adapter: gpu.adapter, reason: "", forced: forced === "webgpu"};
     }
-    const gl = webgl2Textures();
-    if (gl.textures) return {backend: "webgl2", textures: gl.textures, reason: gpu.reason};
+    const gl = webgl2Textures(mobile);
+    if (gl.textures) return {backend: "webgl2", ...gl, reason: gpu.reason};
     return {backend: undefined, reason: gpu.reason + "；" + gl.reason};
 }
 
@@ -311,4 +313,92 @@ export async function diagnose() {
         lines.push("诊断中断：" + describe(error));
     }
     return lines.join("\n");
+}
+
+// 初始画质按硬件能力判定，独立于后端和纹理格式。设备等级 0 未知，1 高，2 及以上低。
+export function highGraphics(gl, adapter, mobile, modelLevel = 0) {
+    let name, size;
+    if (adapter) {
+        const info = adapter.info || {};
+        if (adapter.isFallbackAdapter || info.isFallbackAdapter) return false;
+        name = [info.vendor, info.architecture, info.description].join(" ");
+        size = adapter.limits.maxTextureDimension2D;
+    } else {
+        if (!gl || !gl.getExtension("EXT_color_buffer_float") ||
+            !(gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_BLOCKS) >= 12) ||
+            !(gl.getParameter(gl.MAX_VERTEX_UNIFORM_BLOCKS) >= 12) ||
+            !(gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) >= 16)) return false;
+        const ext = gl.getExtension("WEBGL_debug_renderer_info");
+        name = gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || "";
+        size = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    }
+    if (!(size >= 8192) || /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render|warp rasterizer/i.test(name)) return false;
+    if (modelLevel >= 2 || /intel.*(?:hd graphics|uhd graphics 6)|mali[- ]g[357]2|adreno.*\b[45]\d\d\b/i.test(name)) return false;
+    // 移动 GPU 的纹理尺寸上限往往与桌面相同，需有高档评分或已知高性能架构。
+    if (mobile || /adreno|mali|powerVR|maleoon|immortalis/i.test(name)) {
+        return modelLevel === 1 || /apple m\d|adreno.*\b(?:7[5-9]\d|8\d\d)\b|immortalis[- ]g9/i.test(name);
+    }
+    return size >= 16384 || /radeon|geforce|nvidia|apple|intel.*(?:arc|iris)/i.test(name);
+}
+
+// 与 WGSL 的 flat 首顶点约定一致。支持该扩展的 ANGLE 后端可省去逐批重排索引。
+export function firstVertex(gl) {
+    const ext = gl.getExtension("WEBGL_provoking_vertex");
+    if (ext && typeof ext.provokingVertexWEBGL === "function" && ext.FIRST_VERTEX_CONVENTION_WEBGL != null) {
+        ext.provokingVertexWEBGL(ext.FIRST_VERTEX_CONVENTION_WEBGL);
+    }
+}
+
+// 由渲染器决定上下文参数，首次成功创建时再设置首顶点约定。
+export function prepareWebGL2(canvas) {
+    const getContext = canvas.getContext;
+    canvas.getContext = function(type, ...options) {
+        const context = getContext.call(this, type, ...options);
+        if (context && type === "webgl2") {
+            canvas.getContext = getContext;
+            firstVertex(context);
+        }
+        return context;
+    };
+}
+
+// 一个按内容命名的包可以对应多套文件名。每套从偏移零开始，按设备选用。
+export function prepareBatches(manifest, stage, include) {
+    const pending = new Map(), byKey = new Map();
+    for (const [name, lists] of Object.entries(manifest.web_batches ?? {})) {
+        const parts = [];
+        let length;
+        for (const indices of lists) {
+            const entries = indices.map(i => manifest.files[i]);
+            if (!entries.length || entries.some(entry => !entry || !Number.isSafeInteger(entry[1]) || entry[1] <= 0))
+                throw Error(name + " 分包索引或长度无效");
+            if (!include(entries[0][0])) continue;
+            let offset = 0;
+            for (const [key, size] of entries) {
+                parts.push([key, offset, size]);
+                offset += size;
+            }
+            if (length !== undefined && length !== offset) throw Error(name + " 分包长度不一致");
+            length = offset;
+            for (const [key] of entries) byKey.set(key, [name, length]);
+        }
+        if (parts.length) pending.set(name, parts);
+    }
+    for (const [tag, entries] of Object.entries(manifest.stages)) {
+        if (!stage(tag)) continue;
+        const files = new Map();
+        for (const entry of entries) {
+            const [key, size] = byKey.get(entry[0]) ?? entry;
+            files.set(key, size);
+        }
+        manifest.stages[tag] = [...files].sort((a, b) => b[1] - a[1]);
+    }
+    return pending;
+}
+
+// 先核对整包再交给读取方，逻辑文件共用原始缓冲区。
+export function unpackBatch(files, name, data, parts) {
+    const [, start, size] = parts[parts.length - 1];
+    if (start + size !== data.length) throw Error(name + " 分包长度错误 " + data.length);
+    for (const [key, offset, length] of parts) files.set(key, data.subarray(offset, offset + length));
 }

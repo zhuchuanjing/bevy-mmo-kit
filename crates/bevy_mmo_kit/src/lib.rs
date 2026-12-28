@@ -1,5 +1,7 @@
 //! 通用插件、资源及各模块的统一入口。
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod desktop;
 pub mod lod;
 pub mod manifest;
 pub mod trail;

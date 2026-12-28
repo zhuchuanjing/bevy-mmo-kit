@@ -2,6 +2,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+mod fit;
+pub use fit::GlyphWidths;
+
 /// Standalone ES module for browser UI, including screens shown before Wasm loads.
 pub const BROWSER_MODULE: &str = include_str!("../web/i18n.js");
 

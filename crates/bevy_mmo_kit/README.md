@@ -65,3 +65,31 @@ Animation systems can call `LodView::sample` with virtual time, the world positi
 and a stable actor ID before writing bone poses. Update root motion, events and
 action clocks every frame. Use one sampling decision for a rider and mount.
 Keep the followed character at full animation rate.
+
+### Desktop input and rendering
+
+On Linux, call `desktop::linux_pools(plugins)` before installing default plugins to
+limit compute workers on large hosts. With schedutil and unrestricted scheduling,
+this requests a minimum utilization of 1024 for the launch thread. Schedule
+`desktop::complete_mouse_motion` after Bevy input and before camera controls to
+handle desktops that report only cursor positions. On Linux and Windows, insert
+`desktop::NvidiaInstances { automatic: true }` immediately after RenderPlugin.
+On NVIDIA Vulkan this prepares instances on the CPU and waits for outstanding
+pipeline creation at exit. Set automatic to false for explicit benchmark modes.
+Use `desktop::cpu_preprocessing` for manual CPU preparation.
+
+### Browser resources
+
+Pass a boolean `graphicsMobile` to `createPage` to receive `highGraphics` in
+the manifest selector. Set `useFirstVertex` to request the WebGL2 first vertex
+convention when the renderer acquires its context. Standalone hosts can use
+`prepareWebGL2(canvas)` before initialization.
+
+Build content-addressed bundles with `tools.batches.web_batches`. Pass a stage
+predicate and a grouping function that separates texture variants and returns
+`None` for files that must stay independent. Pass the same stage predicate as
+`batchStage` in the browser. Supply matching `textureDirs` for variant selection.
+Use `retainAsset(key)` for files that should be loaded once on demand and
+`immutableAsset(object)` only for versioned or content-addressed objects.
+Run `node --test web/resources.test.cjs web/page.test.cjs` and
+`python3 -B -m unittest tools.test_batches`.

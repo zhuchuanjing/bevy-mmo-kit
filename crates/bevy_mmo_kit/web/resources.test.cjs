@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const {test} = require("node:test");
+const backend = import("./backend.js");
+
+test("首顶点只在渲染器取得 WebGL2 上下文时设置", async () => {
+    const {prepareWebGL2, firstVertex} = await backend;
+    const modes = [], options = {antialias:false};
+    const gl = {getExtension(name) {
+        assert.equal(name, "WEBGL_provoking_vertex");
+        return {FIRST_VERTEX_CONVENTION_WEBGL:36429, provokingVertexWEBGL: mode => modes.push(mode)};
+    }};
+    const canvas = {getContext(type, attrs) {
+        assert.equal(this, canvas);
+        assert.equal(attrs, options);
+        return type === "webgl2" ? gl : null;
+    }};
+    const original = canvas.getContext;
+    prepareWebGL2(canvas);
+    assert.equal(canvas.getContext("webgpu", options), null);
+    assert.equal(canvas.getContext("webgl2", options), gl);
+    assert.equal(canvas.getContext, original);
+    assert.deepEqual(modes, [36429]);
+    for (const ext of [null, {}]) firstVertex({getExtension: () => ext});
+});
+
+test("画质探测与压缩格式共用一次 WebGL2 上下文，保留硬件边界", async () => {
+    const {detectBackend,highGraphics} = await backend;
+    let created = 0, released = 0;
+    const gl = {
+        MAX_TEXTURE_SIZE:1, RENDERER:2, MAX_FRAGMENT_UNIFORM_BLOCKS:3, MAX_VERTEX_UNIFORM_BLOCKS:4, MAX_TEXTURE_IMAGE_UNITS:5,
+        getParameter(id) {return [null,this.size,this.name,this.frag,this.vertex,this.units][id]},
+        getExtension(name) {return ({
+            WEBGL_lose_context:{loseContext:()=>released++}, EXT_color_buffer_float:{},
+            EXT_texture_compression_bptc:{COMPRESSED_RGBA_BPTC_UNORM_EXT:1},
+        })[name]},
+    };
+    globalThis.document = {createElement:()=>({getContext:()=>{created++; return gl}})};
+    for (const [size,name,frag,vertex,units,expected] of [
+        [16384,"Radeon",12,12,16,true], [4096,"GPU",12,12,16,false],
+        [16384,"SwiftShader",12,12,16,false], [16384,"Apple M2",12,12,16,true],
+        [16384,"Radeon",11,12,16,false], [16384,"Radeon",12,11,16,false], [16384,"Radeon",12,12,15,false],
+    ]) {
+        Object.assign(gl, {size,name,frag,vertex,units});
+        const probe = await detectBackend("demo","webgl2",false);
+        assert.equal(probe.highGraphics,expected);
+        assert.equal(probe.textures,"bc");
+    }
+    assert.equal(created,7);
+    assert.equal(released,7);
+    const adapter = {limits:{maxTextureDimension2D:16384}, info:{description:"Apple M2"}};
+    assert.ok(highGraphics(null,adapter,true));
+    assert.equal(highGraphics(null,{...adapter,isFallbackAdapter:true},false),false);
+});
+
+test("同内容不同切分共用缓冲区，长度异常不会写入部分资源", async () => {
+    const {prepareBatches,unpackBatch} = await backend;
+    const files = [["a",1],["b",3],["c",2],["d",2],["skip",4]];
+    const manifest = {files, stages:{load:files, other:files}, web_batches:{bundle:[[0,1],[2,3]], other:[[4]]}};
+    const pending = prepareBatches(manifest, tag=>tag==="load", key=>key!=="skip");
+    assert.equal(pending.size,1);
+    assert.deepEqual(manifest.stages.load,[["bundle",4],["skip",4]]);
+    assert.equal(manifest.stages.other,files);
+    const cache = new Map(), bytes = Uint8Array.of(0,1,2,3,4).subarray(1);
+    assert.throws(()=>unpackBatch(cache,"bundle",bytes.subarray(1),pending.get("bundle")), /长度/);
+    assert.equal(cache.size,0);
+    unpackBatch(cache,"bundle",bytes,pending.get("bundle"));
+    assert.deepEqual([...cache.get("b")],[2,3,4]);
+    assert.deepEqual([...cache.get("d")],[3,4]);
+    assert.equal(cache.get("b").buffer,bytes.buffer);
+    assert.equal(cache.get("d").buffer,bytes.buffer);
+});

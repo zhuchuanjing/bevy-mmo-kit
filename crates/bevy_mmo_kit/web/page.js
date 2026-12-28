@@ -14,7 +14,7 @@ const entryParams = new URL(import.meta.url).searchParams;
 const scriptVersion = entryParams.get("v");
 const assetVersion = entryParams.get("a") || scriptVersion;
 const script = file => scriptVersion ? file + "?v=" + encodeURIComponent(scriptVersion) : file;
-const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend}, {audioSupport, audioBridge}] =
+const [{createTransport, createTextInput}, {compileModule, detectBackend, wasmName, diagnose, rememberBackend, forcedBackend, prepareWebGL2, prepareBatches, unpackBatch}, {audioSupport, audioBridge}] =
     await Promise.all([import(script("./transport.js")), import(script("./backend.js")), import(script("./audio.js"))]);
 const versioned = url => assetVersion ? url + (url.includes("?") ? "&" : "?") + "v=" + assetVersion : url;
 
@@ -236,6 +236,11 @@ export function createPage(config) {
         readyStages = [],
         progressStages = [],
         manifestPath = "/manifest.json",
+        graphicsMobile,
+        useFirstVertex = false,
+        batchStage,
+        immutableAsset,
+        retainAsset,
         requireAudioWorklet = false,
         onWrite,
         onManifest,
@@ -659,8 +664,12 @@ export function createPage(config) {
     // 同一资源既可能由地图解析器读取，也可能由 Bevy 按 URL 读取。
     // 资源键在两次发布之间会变（阻挡、地表等数据图），对象存储的响应又没有 Cache-Control：
     // 浏览器按启发式留着的旧响应不回来核对，要么与新清单的字节数不符直接报错，要么悄悄用上旧数据。
-    // 逐个回源核对：没变的对象拿 304 不重下，变了的取新字节。
+    // 仅宿主确认不可变的对象可直接复用缓存。其余逐个回源核对。
     const networkFetch = window.fetch.bind(window);
+    let batches;
+    const retained = new Map();
+    const cacheMode = object => immutableAsset?.(object) ? "force-cache" : "no-cache";
+    const responseFor = bytes => new Response(bytes, {headers:{"Content-Length":String(bytes.length)}});
     const pageAssets = new URL("assets/", location.href).pathname;
     window.fetch = (input, options) => {
         const url = new URL(input instanceof Request ? input.url : input, location.href);
@@ -670,11 +679,12 @@ export function createPage(config) {
             (options?.method || input.method || "GET") === "GET") {
             const key = textureKey(decodeURIComponent(url.pathname.slice(assetPrefix.length)));
             const bytes = files.get(key);
-            if (bytes) return Promise.resolve(new Response(bytes, {headers:{"Content-Length":String(bytes.length)}}));
+            if (bytes) return Promise.resolve(responseFor(bytes));
+            if (retained.has(key)) return loadFile(key, retained.get(key)).then(responseFor);
             // 内存里没有的资源按改写后的键取，对象存储与本机入口都一样。
             // 用原始地址回落会取到另一套贴图：BC 套下按需加载的界面与角色贴图会拿到 ASTC。
             const object = manifest?.resource_overrides?.[key] ?? key;
-            return networkFetch(resourceBase ? resourceBase + "/" + object : assetPrefix + object, {...options, cache: "no-cache"});
+            return networkFetch(resourceBase ? resourceBase + "/" + object : assetPrefix + object, {...options, cache: cacheMode(object)});
         }
         return networkFetch(input, options);
     };
@@ -714,7 +724,7 @@ export function createPage(config) {
             };
             try {
                 arm();
-                const response = await fetch(url, {signal: controller.signal, cache: "no-cache"});
+                const response = await networkFetch(url, {signal: controller.signal, cache: cacheMode(object)});
                 if (!response.ok) throw new Error(key + " 请求失败 " + response.status);
                 const bytes = await readAll(response, arm);
                 if (size !== undefined && bytes.byteLength !== size) {
@@ -736,6 +746,22 @@ export function createPage(config) {
     // 阶段里的文件逐个取回。清单给出每个阶段的文件与原始字节数。
     // 预载与登录可能同时请求同一模型。校验成功后才写入内存，失败时允许下次登录重试。
     const loading = new Map();
+    function loadFile(key, size) {
+        if (!loading.has(key)) {
+            const promise = fetchResource(key, size).then(bytes => {
+                const parts = batches?.get(key);
+                if (parts) {
+                    unpackBatch(files, key, bytes, parts);
+                    batches.delete(key);
+                }
+                files.set(key, bytes);
+                return bytes;
+            }).finally(() => loading.delete(key));
+            loading.set(key, promise);
+        }
+        return loading.get(key);
+    }
+
     async function loadStage(...tags) {
         const wanted = new Map();
         for (const tag of tags.flat()) {
@@ -756,12 +782,7 @@ export function createPage(config) {
         async function worker() {
             while (cursor < entries.length) {
                 const [key, size] = entries[cursor++];
-                if (!files.has(key)) {
-                    if (!loading.has(key)) {
-                        loading.set(key, fetchResource(key, size).then(bytes => files.set(key, bytes)).finally(() => loading.delete(key)));
-                    }
-                    await loading.get(key);
-                }
+                if (!files.has(key)) await loadFile(key, size);
                 if (tracked) {
                     done++;
                     received += size;
@@ -928,7 +949,7 @@ void main() {
             }
         }
         showPhase("探测图形后端与读取资源清单");
-        const probe = detectBackend(storageKey);
+        const probe = detectBackend(storageKey, undefined, graphicsMobile);
         const readManifest = path => fetchFile(versioned(path)).then(response => response.json());
         const selectedManifest = typeof manifestPath === "function"
             ? probe.then(backend => backend.backend ? readManifest(manifestPath(backend)) : undefined)
@@ -948,6 +969,15 @@ void main() {
         resourceBase = manifest.resource_base || "";
         gameEndpoint = manifest.game || ("ws://127.0.0.1:" + port + "/game");
         onManifest?.(manifest, backend);
+        if (batchStage) {
+            const excluded = Object.entries(textureDirs).filter(([set]) => set !== textureSet).map(([, dir]) => dir);
+            batches = prepareBatches(manifest, batchStage, key => !excluded.some(dir => key.startsWith(dir)));
+        }
+        if (retainAsset) {
+            for (const [key, size] of manifest.files) {
+                if (retainAsset(key) && textureKey(key) === key) retained.set(key, size);
+            }
+        }
         showPhase("加载封面资源");
         await loadStage("cover");
         showPhase("绘制登录画面");
@@ -961,6 +991,7 @@ void main() {
         // 两份构建的导入表不同，胶水必须与各自的 Wasm 配对。
         // 入口把“取胶水”和“实例化 Wasm”分成两个阶段报回来，卡住时能看出停在哪一步。
         showPhase("初始化引擎");
+        if (useFirstVertex && backend.backend === "webgl2") prepareWebGL2(canvas);
         await init(backend.backend === "webgl2" ? wasmBase + "_webgl.js" : wasmBase + ".js", {module_or_path:wasm}, showPhase);
         showPhase("等待进入登录场景");
     }

@@ -71,3 +71,24 @@ cancel pending work on disconnect. Call `select()` to change language.
 
 Run `cargo test -p bevy_mmo_i18n --all-features` and
 `node --test tests/browser.mjs` from this directory.
+
+## Label layout and browser text
+
+Use measured advances in thousandths of an em, indexed by Unicode code point.
+Unmeasured characters occupy one em. This estimates label size before shaping.
+Start each measurement with the design size so shorter translations can grow back.
+
+```rust
+use bevy_mmo_i18n::GlyphWidths;
+let metrics = GlyphWidths(&[]);
+assert!(metrics.fits("Play", 4., 1, false));
+assert_eq!(metrics.size("Play", 18., 65., 20., 1.25, false), 16.);
+```
+
+For browser labels, call `observeText([panel], translate, "[data-private]")`
+with a synchronous function that returns plain text. Call the returned object's
+`refresh()` initially and after changing languages or receiving translations.
+It watches text changes, inserted nodes and the removal of the hidden attribute.
+Call `disconnect()` when removing the panel. Keep sensitive content outside
+observed regions or exclude it with the selector before insertion.
+Run `node --test tests/dom.cjs` with Chrome and Playwright installed.
