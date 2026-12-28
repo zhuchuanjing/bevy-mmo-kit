@@ -63,11 +63,17 @@ def hierarchy(scene, *, duplicate_names=False):
     return nodes, components, paths
 
 
-def animation(scene):
-    nodes, components, paths = hierarchy(scene)
+def animation(scene, *, duplicate_names=False):
+    """按组件所在节点索引绑定动画。显式允许同名兄弟时，相对路径逐层解析第一个匹配。"""
+    nodes, components, _ = hierarchy(scene, duplicate_names=duplicate_names)
+    children = {}
+    for index, node in enumerate(nodes):
+        children.setdefault((node["parent"], node["name"]), index)
+
     clips, unbound = [], []
     targets = set()
-    for path, index in paths.items():
+    for index, owner in enumerate(nodes):
+        path = (owner["name"], owner["id"])
         obj = components[index].get(111)
         if obj is None:
             continue
@@ -85,7 +91,11 @@ def animation(scene):
             for item in data[f"m_{field}Curves"]:
                 frames = keys(item["curve"], width)
                 length = max(length, frames[-1][0])
-                target = paths.get(path + tuple(filter(None, item["path"].split("/"))))
+                target = index
+                for name in filter(None, item["path"].split("/")):
+                    target = children.get((target, name))
+                    if target is None:
+                        break
                 channel = label
                 if field == "Float":
                     channel = {"_MainTex.offset.x": "u", "_MainTex.offset.y": "v"}.get(item["attribute"])
