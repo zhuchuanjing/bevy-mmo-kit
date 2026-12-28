@@ -9,6 +9,7 @@ members = [
   "crates/bevy_mmo_avatar",
   "crates/bevy_mmo_fx",
   "crates/bevy_mmo_ui",
+  "crates/bevy_mmo_i18n",
   "crates/bevy_mmo_audio",
   "crates/bevy_mmo_camera",
   "crates/bevy_mmo_nav",

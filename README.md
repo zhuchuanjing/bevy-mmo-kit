@@ -45,6 +45,7 @@ https://github.com/user-attachments/assets/24034ec6-c414-444c-a1a0-d4509a3d7a43
 | [`bevy_mmo_environment`](crates/bevy_mmo_environment) | World clock, seasonal weather, Sun, Moon and stars, skyboxes, rain and snow, wet ground and snow cover | [docs.rs](https://docs.rs/bevy_mmo_environment) |
 | [`bevy_mmo_avatar`](crates/bevy_mmo_avatar) | Skeletal skinning, pose sampling and blending, avatar assembly and attachments, toon shading, outlines and in-UI model previews | [docs.rs](https://docs.rs/bevy_mmo_avatar) |
 | [`bevy_mmo_fx`](crates/bevy_mmo_fx) | Hierarchical effect prefabs, animated UVs, glass and emissive materials, and mesh, sprite and bone-attached particle emitters | [docs.rs](https://docs.rs/bevy_mmo_fx) |
+| [`bevy_mmo_i18n`](crates/bevy_mmo_i18n) | Language selection, localized templates, batched translation requests and a browser module | [docs.rs](https://docs.rs/bevy_mmo_i18n) |
 | [`bevy_mmo_ui`](crates/bevy_mmo_ui) | Atlas-backed Bevy UI, nine-slice widgets, separate alpha textures, animated skins, layout metadata and browser IME handling | [docs.rs](https://docs.rs/bevy_mmo_ui) |
 | [`bevy_mmo_audio`](crates/bevy_mmo_audio) | UnityWeb audio extraction, playback layers and scene music transitions | [docs.rs](https://docs.rs/bevy_mmo_audio) |
 | [`bevy_mmo_camera`](crates/bevy_mmo_camera) | Orbit and follow cameras, camera occlusion probes and view markers | [docs.rs](https://docs.rs/bevy_mmo_camera) |
@@ -68,7 +69,7 @@ For Wasm, use the render crate’s `webgpu-web` or `webgl-web` feature to match 
 
 ## 中文说明
 
-这套扩展源于《将魂三国》客户端引擎，由 11 个独立模块和统一接入包 `bevy_mmo_kit` 组成，使用 Bevy 0.20。上方的三张截图来自卧龙村离线演示 0.1.2，视频来自经典版游戏。[天气与积雪实现](docs/weather-and-snow.md)附有晴雪同机位对照和屋檐近景，介绍服务端如何同步积雪，以及着色器如何让石板路、枝叶和屋面形成不同的雪层。
+这套扩展源于《将魂三国》客户端引擎，由 12 个独立模块和统一接入包 `bevy_mmo_kit` 组成，使用 Bevy 0.20。上方的三张截图来自卧龙村离线演示 0.1.2，视频来自经典版游戏。[天气与积雪实现](docs/weather-and-snow.md)附有晴雪同机位对照和屋檐近景，介绍服务端如何同步积雪，以及着色器如何让石板路、枝叶和屋面形成不同的雪层。
 
 ## License
 
