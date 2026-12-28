@@ -62,7 +62,7 @@ impl Plugin for LodPlugin {
         }
         app.init_resource::<LodView>()
             .add_systems(PreUpdate, read_view)
-            .add_systems(PostUpdate, (update_actor_bounds, copy_shadow_bounds).chain().in_set(VisibilitySystems::CalculateBounds))
+            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain().in_set(VisibilitySystems::CalculateBounds))
             .add_systems(PostUpdate, (sun, prepare, switch).chain().before(TransformSystems::Propagate).before(AssetEventSystems)
                 .run_if(any_with_component::<MainCamera>));
     }
@@ -189,7 +189,10 @@ struct StaticView {
 struct LodActorBounds;
 
 #[derive(Component)]
-struct LodActorShadow;
+struct InheritActorBounds;
+
+#[derive(Component)]
+struct PairedOutline(Entity);
 
 type Materials<'a> = (
     Option<&'a MeshMaterial3d<TerrainMaterial>>,
@@ -209,6 +212,7 @@ fn prepare(
     mut commands: Commands,
     meshes: Res<Assets<Mesh>>,
     mut shared: Local<HashMap<AssetId<Mesh>, Weak<Levels>>>,
+    parents: Query<&ChildOf>,
     added: Query<
         (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Has<ActorMesh>, Materials),
         (Added<Mesh3d>, Or<(With<Landscape>, With<SkinnedMesh>, With<ActorMesh>)>, Without<Gate>, Without<MovingGate>, Without<RenderLayers>),
@@ -220,8 +224,19 @@ fn prepare(
     shared.retain(|_, entry| entry.strong_count() > 0);
     let mut jobs = Vec::new();
     let mut actor_jobs = HashMap::new();
+    let mut outlines = HashMap::new();
     let mut pending = Vec::new();
     for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, actor, (ground, extended, grass, surface, toon, outline)) in &added {
+        // 同一网格的描边不投影，本体却可能先被阴影相机看见。
+        // 两者分别读上一帧可见性会错开切档。让配对描边直接跟随本体。
+        if actor && outline.is_some() && unlit
+            && let Ok(parent) = parents.get(id)
+            && let Ok((body, source, false, _, _, _, _, true, (_, _, _, _, Some(_), _))) = added.get(parent.parent())
+            && mesh == source && !outlines.contains_key(&body)
+        {
+            outlines.insert(body, id);
+            continue;
+        }
         let kind = if landscape {
             if ground.is_some() || extended.is_some() {
                 Kind::Ground
@@ -290,6 +305,10 @@ fn prepare(
         };
         // 细节档共用原始边界，低模上传后不再依赖主世界的顶点资产。
         commands.entity(id).insert((levels.bounds(), NoAutoAabb));
+        if let Some(&edge) = outlines.get(&id) {
+            commands.entity(id).insert(PairedOutline(edge));
+            commands.entity(edge).remove::<DynamicSkinnedMeshBounds>().insert((levels.bounds(), NoAutoAabb, InheritActorBounds));
+        }
         if skin && dynamic_bounds {
             commands.entity(id).remove::<DynamicSkinnedMeshBounds>().insert(LodActorBounds);
         }
@@ -317,7 +336,7 @@ fn switch(
     sun: Query<&DirectionalLight, With<SceneSun>>,
     effect_level: Option<Res<crate::post::EffectLevel>>,
     mut view: Local<StaticView>,
-    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
+    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&PairedOutline>, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
     mut proxies: Query<(&mut Mesh3d, Option<&ViewVisibility>), Without<Detail>>,
 ) {
     let eye = camera.0.translation;
@@ -329,7 +348,7 @@ fn switch(
         view.camera = current;
         view.revision += 1;
     }
-    for (id, transform, mut mesh, mut detail, mats, range, skin, visibility) in &mut objects {
+    for (id, transform, mut mesh, mut detail, mats, outline, range, skin, visibility) in &mut objects {
         let kind = detail.levels.kind;
         if kind != Kind::Actor && detail.static_view == view.revision {
             continue;
@@ -390,6 +409,9 @@ fn switch(
         let selected = levels.select(visual, &mut meshes);
         if mesh.0 != *selected {
             mesh.0 = selected.clone();
+            if let Some(edge) = outline && let Ok((mut outline_mesh, _)) = proxies.get_mut(edge.0) {
+                outline_mesh.0 = selected.clone();
+            }
         }
         // 两个通道同档时直接复用实体。不同档时只保留一个投影，避免双重阴影。
         if !separate {
@@ -428,7 +450,7 @@ fn switch(
                     proxy.insert(range.clone());
                 }
                 if let Some(skin) = skin {
-                    proxy.insert((skin.clone(), LodActorShadow));
+                    proxy.insert((skin.clone(), InheritActorBounds));
                 }
                 detail.proxy = Some(proxy.id());
                 commands.entity(id).insert(NotShadowCaster);
@@ -463,11 +485,11 @@ fn update_actor_bounds(
     });
 }
 
-fn copy_shadow_bounds(
+fn copy_actor_bounds(
     actors: Query<Ref<Aabb>, With<Detail>>,
-    mut shadows: Query<(Ref<ChildOf>, &mut Aabb), (With<LodActorShadow>, Without<Detail>)>,
+    mut followers: Query<(Ref<ChildOf>, &mut Aabb), (With<InheritActorBounds>, Without<Detail>)>,
 ) {
-    for (parent, mut bounds) in &mut shadows {
+    for (parent, mut bounds) in &mut followers {
         if let Ok(source) = actors.get(parent.parent())
             && (source.is_changed() || bounds.is_added() || parent.is_changed()) {
             bounds.set_if_neq(*source);
@@ -637,12 +659,13 @@ mod tests {
     #[test]
     fn toon_outline_uses_same_levels_only_for_registered_actors() {
         let mut app = App::new();
-        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, prepare);
+        app.init_resource::<Assets<Mesh>>().add_systems(PostUpdate, (prepare, switch).chain());
         let world = app.world_mut();
         let mesh = world.resource_mut::<Assets<Mesh>>().add(Plane3d::default().mesh().subdivisions(15).build());
-        let root = world.spawn_empty().id();
-        let body = world.spawn((ChildOf(root), Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Toon>::default())).id();
-        let edge = world.spawn((ChildOf(body), Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Outline>::default(), NotShadowCaster)).id();
+        let camera = world.spawn((MainCamera, Transform::default(), Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() }))).id();
+        let root = world.spawn(Transform::default()).id();
+        let body = world.spawn((ChildOf(root), Transform::default(), Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Toon>::default())).id();
+        let edge = world.spawn((ChildOf(body), Transform::default(), ViewVisibility::HIDDEN, Mesh3d(mesh.clone()), MeshMaterial3d::<crate::toon::Outline>::default(), NotShadowCaster)).id();
         let local = world.spawn((Mesh3d(mesh), MeshMaterial3d::<crate::toon::Toon>::default())).id();
         tag_actor(&mut world.commands(), root, 7);
         world.flush();
@@ -650,8 +673,25 @@ mod tests {
         let world = app.world();
         assert_eq!(world.get::<RemoteActor>(root).unwrap().0, 7);
         assert!(world.get::<Detail>(local).is_none());
-        assert!(Arc::ptr_eq(&world.get::<Detail>(body).unwrap().levels, &world.get::<Detail>(edge).unwrap().levels));
-        assert!(!world.get::<Detail>(edge).unwrap().casts);
+        assert_eq!(world.get::<PairedOutline>(body).unwrap().0, edge);
+        assert!(world.get::<Detail>(edge).is_none());
+        assert!(world.get::<InheritActorBounds>(edge).is_some());
+        assert!(world.get::<NotShadowCaster>(edge).is_some());
+
+        // 只有本体进入阴影视野，描边仍在主视野外。
+        for (distance, tier) in [(35., 1), (70., 2), (40., 1), (5., 0)] {
+            let world = app.world_mut();
+            world.get_mut::<Transform>(camera).unwrap().translation.z = distance;
+            world.entity_mut(body).insert(ViewVisibility::VISIBLE);
+            app.update();
+            let world = app.world();
+            assert!(!world.get::<ViewVisibility>(edge).unwrap().get());
+            let detail = world.get::<Detail>(body).unwrap();
+            assert_eq!(detail.tier, tier);
+            for entity in [body, edge] {
+                assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, detail.levels.mesh[tier]);
+            }
+        }
     }
 
     #[test]
@@ -678,7 +718,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(PostUpdate, (update_actor_bounds, copy_shadow_bounds).chain());
+            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain());
         let world = app.world_mut();
         let original = world.resource_mut::<Assets<Mesh>>().add(
             Mesh::new(PrimitiveTopology::TriangleList, default())
@@ -700,7 +740,7 @@ mod tests {
             Detail { levels, tier: 1, shadow: 2, proxy: None, casts: true, static_view: 0 },
             LodActorBounds,
         )).id();
-        let shadow = world.spawn((ChildOf(actor), LodActorShadow, Aabb::from_min_max(Vec3::ZERO, Vec3::ONE))).id();
+        let shadow = world.spawn((ChildOf(actor), InheritActorBounds, Aabb::from_min_max(Vec3::ZERO, Vec3::ONE))).id();
         app.update();
         for entity in [actor, shadow] {
             let bounds = app.world().get::<Aabb>(entity).unwrap();
