@@ -4,6 +4,9 @@
 
 pub mod skin;
 pub mod motion;
+pub mod gait;
+pub mod peer_motion;
+pub mod pose;
 pub mod toon;
 pub mod role_preview;
 pub mod role_sphere;

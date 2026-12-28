@@ -7,7 +7,12 @@ client engine of *Jiang Hun Three Kingdoms* (将魂三国), a long-running 3D MM
 
 ## What is inside
 
-Modules: `skin`、`motion`、`toon`、`role_preview`、`role_sphere`、`locomotion`.
+Modules: `skin`、`motion`、`toon`、`role_preview`、`role_sphere`、`locomotion`、`gait`、`peer_motion`、`pose`.
+
+Use `peer_motion::PeerMotion` to play position updates and jumps on one timeline.
+`gait::Gait` synchronizes forward and backward strides across riding animations.
+`pose` blends interrupted actions from the displayed pose, shares identical samples
+within a frame, and limits rotational lag along bone chains.
 
 The crate keeps the engine side of the pipeline and leaves every game-specific rule
 to the caller: resource locations, action tables, appearance lists, and gameplay
@@ -17,7 +22,7 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_avatar = "0.2.2-rc.3"
+bevy_mmo_avatar = "0.2.2-rc.4"
 ```
 
 ## Shader paths
