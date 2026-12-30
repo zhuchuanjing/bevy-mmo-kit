@@ -52,14 +52,22 @@ pub struct Ground {
     exact: Option<Exact>,
     suspended: bool,
     terrain_floor: bool,
-    pub surface: Vec<f32>,
+    pub surface: std::sync::Arc<[f32]>,
     pub map: i32,
 }
 
 impl Ground {
     pub fn new(parts: Parts) -> Self {
         let Parts { map, size, grid, origin, extent, surface, blocking, models, gates, exact, suspended, terrain_floor } = parts;
-        Self { size, grid, origin, extent, routes: default(), blocking, models, gates, exact, suspended, terrain_floor, surface, map }
+        Self { size, grid, origin, extent, routes: default(), blocking, models, gates, exact, suspended, terrain_floor, surface: surface.into(), map }
+    }
+
+    /// 只在世界范围和格点布局完全相同时共享高度场。
+    pub fn shared_heights(&self, grid: [usize; 2], origin: Vec2, extent: Vec2) -> io::Result<std::sync::Arc<[f32]>> {
+        if grid != self.grid || origin != self.origin || extent != self.extent {
+            return Err(io::Error::other(format!("地图 {} 高度网格、原点或范围不符 {:?} {:?} {:?}", self.map, grid, origin, extent)));
+        }
+        Ok(self.surface.clone())
     }
 
     /// 动态机关。地图数据里没有机关时为空。

@@ -103,3 +103,9 @@ Call `grass::Contacts::update` after movement, using world-space foot positions 
 `scene::spawn_props` and `scene::spawn_props_with_batching` build a new `scene::Sight` resource from the indexed static geometry each time a scene loads. Use `Sight::clearance(center, eye)` to query the usable length of a camera arm. The test considers both sides of a triangle. Dynamic doors, the terrain and player movement still use their own collision data. For a complete follow camera, use `bevy_mmo_kit::trail::Framing::place` after the ordinary camera probe and interpolation.
 
 Call `Contacts::protect_view(eye, mounted)` immediately before `Contacts::update` each frame to part grass along the main camera's line of sight. Pass the final camera position and the local character's mount state. The camera adjustment only affects the matching view. Physical contact still affects the shadow and reflection views.
+
+### 运行包地面数据
+
+`height_field::decode` 读取小端 f32 原件或 HGT1。HGT1 由四个 FF、ASCII 标识、两维 u32、最低值与步长两个 f64、逐格 u16 组成。写入时每个样本按解码后的 f32 校验，误差最多 0.002 米。可通过 `ScenePack::load_with_heights` 与 `spawn_shared_terrain_chunks` 共享同一份高度。
+
+`Models::read` 同时读取 44 字节原始支撑记录和 SRF1。后者以四个 FF 和 ASCII 标识开头，跟随格数、三角形数、高度数三个 u32，再存原始三角形与 f32 高度字典。每段以 u32 起始格、u16 三角形号、u8 高度页号和 u8 控制字开头。低六位是连续格数，高两位 0、1、2 分别表示逐格 u16、重复 u16、连续 u16 的起始值。每页有 65536 个高度。控制字为零时读取一个 f32，供机关按原记录精确移除。机关帧格式不变。转换器位于 bevy_mmo_kit 的 tools/map_geometry.py。

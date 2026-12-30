@@ -23,7 +23,7 @@ pub use bevy_mmo_environment::shaders::SnowMask;
 pub use bevy_mmo_render::{benchmark, opaque_depth, post, post_fog, post_ssao, water, WEBGL2};
 #[cfg(not(target_arch = "wasm32"))]
 pub use bevy_mmo_render::capture;
-pub use bevy_mmo_terrain::{collision, gate_anim, gate_frames, grass, grid, layers, micro, river, scene, scene_pack, scenery, surface, terrain};
+pub use bevy_mmo_terrain::{collision, gate_anim, gate_frames, grass, grid, height_field, layers, micro, river, scene, scene_pack, scenery, surface, terrain};
 pub use bevy_mmo_ui::{map_pick, ui, ui_image, ui_skin, ui_xml};
 pub use bevy_mmo_ui::ui::TextInputFocusPlugin;
 #[cfg(target_arch = "wasm32")]

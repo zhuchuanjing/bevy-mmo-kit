@@ -68,10 +68,10 @@ pub trait Files {
 
 /// 一份已校验的场景包。
 #[derive(Resource)]
-pub struct ScenePack {
+pub struct ScenePack<H = Vec<f32>> {
     pub prefix: String,
     pub map: Map,
-    pub heights: Vec<f32>,
+    pub heights: H,
     pub models: Models,
 }
 
@@ -84,13 +84,20 @@ struct Manifest {
 }
 
 impl ScenePack {
+    /// 读取并校验场景包。`online` 时一并读取模型支撑面，离线预览不带。
+    pub fn load(prefix: &str, scene: &str, online: bool, files: &impl Files) -> io::Result<Self> {
+        Self::load_with_heights(prefix, scene, online, files, None)
+    }
+}
+
+impl<H: AsRef<[f32]> + From<Vec<f32>>> ScenePack<H> {
     /// 地面由场景网格承载，保留高度与碰撞查询，不创建分层地表材质。
     pub fn mesh_ground(&self) -> bool {
         self.map.scales.is_empty()
     }
 
-    /// 读取并校验场景包。`online` 时一并读取模型支撑面，离线预览不带。
-    pub fn load(prefix: &str, scene: &str, online: bool, files: &impl Files) -> io::Result<Self> {
+    /// 复用同一场景的已解码高度，未提供时从场景包读取。核对二维格数和全部样本。
+    pub fn load_with_heights(prefix: &str, scene: &str, online: bool, files: &impl Files, shared: Option<([usize; 2], H)>) -> io::Result<Self> {
         let Manifest { mesh_ground, map } = serde_json::from_slice(&files.read(prefix, "map.json")?).map_err(io::Error::other)?;
         let layout = &map.layout;
         if layout.grid.iter().any(|&n| !(2..=4097).contains(&n))
@@ -104,14 +111,16 @@ impl ScenePack {
         {
             return Err(io::Error::other(format!("场景 {scene} 的地形网格、尺寸或地表层配置无效")));
         }
-        let raw = files.read(prefix, "height.bin")?;
-        if raw.len() != layout.grid[0] * layout.grid[1] * 4 {
-            return Err(io::Error::other(format!("场景 {scene} 的高度字节数 {} 与网格 {:?} 不符", raw.len(), layout.grid)));
-        }
-        let heights: Vec<_> = raw.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
-        if !heights.iter().all(|n| n.is_finite()) {
-            return Err(io::Error::other(format!("场景 {scene} 包含非有限高度")));
-        }
+        let heights = if let Some((grid, values)) = shared {
+            if grid != layout.grid || values.as_ref().len() != grid[0] * grid[1] || !values.as_ref().iter().all(|v| v.is_finite()) {
+                return Err(io::Error::other(format!("场景 {scene} 共享高度 {:?} 长度 {} 与网格 {:?} 不符", grid, values.as_ref().len(), layout.grid)));
+            }
+            values
+        } else {
+            let raw = files.read(prefix, "height.bin")?;
+            H::from(crate::height_field::decode(&raw, layout.grid)
+                .map_err(|e| io::Error::other(format!("场景 {scene} {e}")))?)
+        };
         // 地物网格在生成场景时逐批读取并校验，批头决定顶点步长与索引宽度，
         // 这里不再按固定步长推算总长度。
         if mesh_ground {
@@ -139,7 +148,7 @@ impl ScenePack {
     }
 
     pub fn height_field(&self) -> (&[f32], [usize; 2]) {
-        (&self.heights, self.map.layout.grid)
+        (self.heights.as_ref(), self.map.layout.grid)
     }
 
     pub fn fog(&self) -> Option<&SceneFog> {
@@ -163,7 +172,7 @@ impl ScenePack {
     pub fn height(&self, position: Vec2) -> f32 {
         let grid = self.map.layout.grid;
         let max = Vec2::new((grid[0] - 1) as f32, (grid[1] - 1) as f32);
-        grid_height(&self.heights, grid, (position - self.min()) / self.size() * max)
+        grid_height(self.heights.as_ref(), grid, (position - self.min()) / self.size() * max)
     }
 
     /// 角色脚下的支撑面高度，不低于地形。
@@ -209,6 +218,18 @@ mod tests {
             files.insert(format!("scene/{file}"), vec![0; 4]);
         }
         Memory(files)
+    }
+
+    #[test]
+    fn shared_grid_does_not_read_or_copy_height_file() {
+        use std::sync::Arc;
+        let mut files = pack([2, 3], [1., 2.], &[]);
+        files.0.remove("scene/height.bin");
+        let heights: Arc<[f32]> = vec![0.; 6].into();
+        let load = |grid| ScenePack::load_with_heights("scene", "共享", false, &files, Some((grid, heights.clone())));
+        let scene = load([2, 3]).unwrap();
+        assert!(Arc::ptr_eq(&heights, &scene.heights));
+        assert!(load([3, 2]).is_err());
     }
 
     #[test]

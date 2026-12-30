@@ -117,24 +117,33 @@ impl Models {
                 }
             }
         }
-        if surfaces.len() % 44 != 0 || w == 0 || h == 0 {
-            return Err(io::Error::other("surfaces.bin 支撑面记录长度或地图尺寸错误"));
-        }
-        for item in surfaces.chunks_exact(44) {
-            let id = u32::from_le_bytes(item[..4].try_into().unwrap()) as usize;
-            let mut data = item[4..].chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap()));
-            let height = data.next().unwrap();
+        let cells = w.checked_mul(h).ok_or_else(|| io::Error::other("支撑面地图尺寸溢出"))?;
+        super::support_index::visit(surfaces, |run| {
+            let mut data = run.triangle.chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap()));
             let tri: [[f32; 3]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| data.next().unwrap()));
-            let cell = IVec2::new((id / h) as i32, (id % h) as i32);
-            if id >= w * h || !height.is_finite() || !tri.iter().flatten().all(|p| p.is_finite()) || result.decks.insert(cell, height).is_some() {
-                return Err(io::Error::other(format!("surfaces.bin 支撑格 {id} 无效或重复")));
+            if run.first >= cells || run.count > cells - run.first || !tri.iter().flatten().all(|p| p.is_finite()) {
+                return Err(io::Error::other(format!("surfaces.bin 支撑段起点 {} 长度 {} 或顶点无效", run.first, run.count)));
             }
-            let bucket = Self::cell(Vec2::new(cell.x as f32 + 0.5, -cell.y as f32 - 0.5) * 0.5);
-            let vertices = &mut result.triangles.entry(bucket).or_default().vertices;
-            if !vertices.chunks_exact(3).any(|t| t == tri) {
-                vertices.extend(tri);
+            let mut last = None;
+            for i in 0..run.count {
+                let id = run.first + i;
+                let height = run.height(i)?;
+                let cell = IVec2::new((id / h) as i32, (id % h) as i32);
+                if !height.is_finite() || result.decks.insert(cell, height).is_some() {
+                    return Err(io::Error::other(format!("surfaces.bin 支撑格 {id} 无效或重复")));
+                }
+                let bucket = Self::cell(Vec2::new(cell.x as f32 + 0.5, -cell.y as f32 - 0.5) * 0.5);
+                // 连续格在同一桶内只登记一次三角形，跨桶时保留原有顺序。
+                if last != Some(bucket) {
+                    let vertices = &mut result.triangles.entry(bucket).or_default().vertices;
+                    if !vertices.chunks_exact(3).any(|t| t == tri) {
+                        vertices.extend(tri);
+                    }
+                    last = Some(bucket);
+                }
             }
-        }
+            Ok(())
+        })?;
         for bucket in result.walls.values_mut().chain(result.triangles.values_mut()) { bucket.pack(); }
         Ok(result)
     }

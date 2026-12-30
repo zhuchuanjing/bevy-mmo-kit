@@ -208,7 +208,7 @@ pub struct Gates {
     geometry: Vec<u8>,
 }
 
-fn strip<const N: usize>(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
+pub(super) fn strip<const N: usize>(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
     if data.len() % N != 0 {
         return Err(io::Error::other("场景几何长度无效"));
     }
@@ -292,7 +292,7 @@ impl Gates {
             }
         }
         strip::<36>(walls, doc.remove[0].read(&geometry, 36)?)?;
-        strip::<44>(surfaces, doc.remove[1].read(&geometry, 44)?)?;
+        super::support_index::strip(surfaces, doc.remove[1].read(&geometry, 44)?)?;
         doc.geometry = geometry;
         Ok(doc)
     }

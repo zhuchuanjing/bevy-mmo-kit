@@ -266,8 +266,15 @@ pub fn spawn_terrain_chunks<M: Material>(
     commands: &mut Commands, land: &mut Assets<M>, material: M, heights: &[f32],
     grid: [usize; 2], origin: Vec2, size: Vec2,
 ) {
+    spawn_shared_terrain_chunks(commands, land, material, heights.into(), grid, origin, size);
+}
+
+/// 分区重建时复用导航和场景持有的同一份高度。
+pub fn spawn_shared_terrain_chunks<M: Material>(
+    commands: &mut Commands, land: &mut Assets<M>, material: M, heights: std::sync::Arc<[f32]>,
+    grid: [usize; 2], origin: Vec2, size: Vec2,
+) {
     let surface = land.add(material);
-    let heights = std::sync::Arc::<[f32]>::from(heights);
     for tile in ground_mesh::tiles(&heights, grid, origin, size) {
         let bounds = tile.bounds(&heights);
         let h = heights.clone();

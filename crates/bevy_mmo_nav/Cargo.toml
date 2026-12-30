@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_nav"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Ground height and blocking queries, detour caches and a pathfinding FFI bridge."
 license = "MIT OR Apache-2.0"
