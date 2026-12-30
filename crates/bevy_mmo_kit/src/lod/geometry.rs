@@ -1,5 +1,5 @@
 //! 只重排已有顶点，完整保留贴图、光照、蒙皮属性和原始碰撞数据。
-use super::{COMPACT_GEOMETRY, Kind, reduce::{ground, model}};
+use super::{Kind, reduce::{ground, model}};
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, VertexAttributeValues as Values},
@@ -59,10 +59,10 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
     let mut last = original.len();
     [false, true].map(|far| {
         let ids = match kind {
-            Kind::Ground => ground(pos, far, COMPACT_GEOMETRY),
-            Kind::Grass => {
+            Kind::Ground | Kind::CompactGround => ground(pos, far, kind == Kind::CompactGround),
+            Kind::Grass | Kind::CompactGrass => {
                 let Some(Values::Float32x2(roots)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
-                grass(&original, roots, far, COMPACT_GEOMETRY)
+                grass(&original, roots, far, kind == Kind::CompactGrass)
             }
             Kind::Actor | Kind::Prop | Kind::Crown | Kind::CompactCrown => {
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。

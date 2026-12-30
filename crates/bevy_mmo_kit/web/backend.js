@@ -334,9 +334,23 @@ export function highGraphics(gl, adapter, mobile, modelLevel = 0) {
     }
     if (!(size >= 8192) || /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render|warp rasterizer/i.test(name)) return false;
     if (modelLevel >= 2 || /intel.*(?:hd graphics|uhd graphics 6)|mali[- ]g[357]2|adreno.*\b[45]\d\d\b/i.test(name)) return false;
-    // 移动 GPU 的纹理尺寸上限往往与桌面相同，需有高档评分或已知高性能架构。
+    // 有设备评分或可辨识的 GPU 时先用它。不能仅凭触屏、后端或贴图格式降档。
     if (mobile || /adreno|mali|powerVR|maleoon|immortalis/i.test(name)) {
-        return modelLevel === 1 || /apple m\d|adreno.*\b(?:7[5-9]\d|8\d\d)\b|immortalis[- ]g9/i.test(name);
+        if (modelLevel === 1 || /apple\s+(?:m\d|a(?:1[5-9]|[2-9]\d))|adreno.*\b[78]\d\d\b|immortalis/i.test(name)) return true;
+        if (/apple\s+a(?:[6-9]|1[0-3])\b|adreno.*\b6[0-3]\d\b|mali[- ]g(?:31|51|57)\b/i.test(name)) return false;
+        const nav = globalThis.navigator || {};
+        if (nav.deviceMemory > 0 && nav.deviceMemory <= 2) return false;
+        if (nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4 && nav.deviceMemory > 0 && nav.deviceMemory <= 4) return false;
+        // WebKit 常常只提供 Apple GPU。用整块屏幕的物理规格识别旧款手机，
+        // 避免把宿主的安全区、横竖屏、分屏或缩小的画布当成低端硬件。
+        if (/iPhone|iPod/i.test(nav.userAgent || "")) {
+            const {width, height} = globalThis.screen || {};
+            const short = Math.min(width,height), long = Math.max(width,height);
+            if (globalThis.devicePixelRatio === 2 && short === 414 && long === 896) return false;
+            if (long <= 736 && nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4) return false;
+            return true;
+        }
+        return size >= 16384 || /apple|adreno|mali|maleoon/i.test(name);
     }
     return size >= 16384 || /radeon|geforce|nvidia|apple|intel.*(?:arc|iris)/i.test(name);
 }

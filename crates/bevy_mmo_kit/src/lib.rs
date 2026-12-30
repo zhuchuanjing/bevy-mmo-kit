@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod desktop;
 pub mod lod;
+pub mod mobile_ui;
 pub mod canvas_font;
 pub mod manifest;
 pub mod trail;

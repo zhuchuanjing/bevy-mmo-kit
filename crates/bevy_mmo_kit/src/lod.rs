@@ -31,8 +31,6 @@ use std::{
 
 /// 世界使用第 0 层，水面与试装沿用各自图层，投影专用网格只给太阳看。
 const SHADOW_LAYER: usize = 31;
-// 两个 WebGL2 入口使用同一套紧凑网格档位，其他后端沿用原有画质配置。
-pub const COMPACT_GEOMETRY: bool = cfg!(all(target_arch = "wasm32", feature = "webgl-web"));
 pub struct LodPlugin;
 
 /// 角色的刚性分件也按角色档位切换，蒙皮分件可直接通过骨架识别。
@@ -78,10 +76,13 @@ impl Plugin for LodPlugin {
 pub struct LodView {
     camera: Option<(Vec3, f32)>,
     frame: u32,
+    compact: bool,
 }
 
-fn read_view(mut view: ResMut<LodView>, camera: Query<(&Transform, &Projection), With<MainCamera>>) {
+fn read_view(mut view: ResMut<LodView>, camera: Query<(&Transform, &Projection), With<MainCamera>>,
+             compact: Option<Res<CompactVegetation>>) {
     view.camera = camera.single().ok().map(|(t, p)| (t.translation, scale(p)));
+    view.compact = compact.is_some();
     view.frame = view.frame.wrapping_add(1);
 }
 
@@ -105,7 +106,7 @@ impl LodView {
             return true;
         };
         let stagger = (id.wrapping_mul(2654435761) & 255) as u32;
-        if COMPACT_GEOMETRY && distance >= 42. && time.delta_secs() >= 1. / 16. {
+        if self.compact && distance >= 42. && time.delta_secs() >= 1. / 16. {
             // 慢到每帧都越过动画采样时钟时，按实体编号错开骨骼更新。
             // 骑手、坐骑和变身共用编号，移动根节点和战斗时钟仍逐帧处理。
             return self.frame.is_multiple_of(2) == stagger.is_multiple_of(2);
@@ -122,29 +123,31 @@ fn sun(mut commands: Commands, lights: Query<(Entity, Option<&RenderLayers>), Ad
     }
 }
 
-/// 在创建场景前按设备能力选择。使用同一图形后端的高配设备保留完整树冠。
+/// 在创建场景前按设备能力选择。低档共用地形、草簇、树冠和远处骨骼策略，与图形后端无关。
 #[derive(Resource)]
 pub struct CompactVegetation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Ground,
+    CompactGround,
     Prop,
     Crown,
     CompactCrown,
     Grass,
+    CompactGrass,
     Actor,
 }
 
 impl Kind {
     fn ranges(self, under_load: bool) -> [f32; 2] {
-        if self == Self::Grass && under_load {
+        if matches!(self, Self::Grass | Self::CompactGrass) && under_load {
             // 压力下提前抽稀，但保留脚边完整草簇及原可见距离。
             return [8., 18.];
         }
         match self {
-            Self::Ground if COMPACT_GEOMETRY => [22., 50.],
-            Self::Grass if COMPACT_GEOMETRY => [13., 30.],
+            Self::CompactGround => [22., 50.],
+            Self::CompactGrass => [13., 30.],
             Self::Ground => [42., 92.],
             Self::Prop => [38., 85.],
             Self::Crown => [32., 76.],
@@ -257,13 +260,18 @@ fn prepare(
         let kind = if landscape {
             if ground.is_some() || extended.is_some() || layered.is_some()
                 || chunks.get(id).is_ok_and(|c| c.is_baked_terrain()) {
-                Kind::Ground
+                if compact.is_some() { Kind::CompactGround } else { Kind::Ground }
             } else if grass.is_some() {
                 // 公告板由草丛材质绘制，但不能参与草簇抽稀。
                 if range && unlit {
                     continue;
                 }
-                if range { Kind::Grass } else if compact.is_some() { Kind::CompactCrown } else { Kind::Crown }
+                match (range, compact.is_some()) {
+                    (true, true) => Kind::CompactGrass,
+                    (true, false) => Kind::Grass,
+                    (false, true) => Kind::CompactCrown,
+                    (false, false) => Kind::Crown,
+                }
             } else if surface.is_some() && !unlit {
                 Kind::Prop
             } else {
@@ -402,7 +410,7 @@ fn switch(
             ((eye - center).abs() - levels.half).max(Vec3::ZERO).length_squared()
         };
         let ranges = kind.ranges(under_load);
-        let visual_distance_squared = if kind == Kind::Grass && under_load {
+        let visual_distance_squared = if matches!(kind, Kind::Grass | Kind::CompactGrass) && under_load {
             // 超广角也不会把实际离相机八米内的草切到稀疏档。
             distance_squared * scale_squared.min(1.)
         } else {
@@ -533,6 +541,10 @@ mod tests {
 
     #[test]
     fn grass_load_reduction_keeps_near_grass_and_other_mesh_ranges() {
+        assert_eq!(Kind::Ground.ranges(false), [42., 92.]);
+        assert_eq!(Kind::CompactGround.ranges(false), [22., 50.]);
+        assert_eq!(Kind::Grass.ranges(false), [24., 54.]);
+        assert_eq!(Kind::CompactGrass.ranges(false), [13., 30.]);
         assert_eq!(Kind::CompactCrown.ranges(false), [20., 48.]);
         assert_eq!(Kind::Crown.ranges(false), [32., 76.]);
         let normal = Kind::Grass.ranges(false);
@@ -540,7 +552,7 @@ mod tests {
         assert_eq!(tier(2, 7_f32.powi(2), reduced), 0);
         assert_eq!(tier(0, 22_f32.powi(2), reduced), 2);
         assert!(tier(2, 22_f32.powi(2), normal) < 2);
-        for kind in [Kind::Ground, Kind::Prop, Kind::Crown, Kind::Actor] {
+        for kind in [Kind::Ground, Kind::CompactGround, Kind::Prop, Kind::Crown, Kind::CompactCrown, Kind::Actor] {
             assert_eq!(kind.ranges(true), kind.ranges(false));
         }
     }

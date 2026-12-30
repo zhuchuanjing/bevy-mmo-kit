@@ -92,3 +92,23 @@ test("系统字体延迟创建画布，跨行字格只读回一次", async () =>
     const mask = font.font_pixels(16,64,new Uint16Array(9*3));
     assert.deepEqual([draws,reads,mask.length,mask[0],mask[8*64*64]],[9,1,9*64*64,100,200]);
 });
+
+test("两套后端按设备分档，匿名苹果显卡不因触屏统一减面", async () => {
+    const {highGraphics} = await backend;
+    const probe = require("node:vm").runInNewContext;
+    for (const [name, width, height, ratio, expected] of [
+        ["Apple GPU",414,896,2,false], ["Apple GPU",896,414,2,false],
+        ["Apple GPU",393,852,3,true], ["Apple A17 Pro",414,896,2,true],
+        ["Apple A13",375,812,3,false], ["Adreno 630",0,0,3,false],
+        ["Adreno 740",0,0,3,true], ["Mali-G57",0,0,2,false],
+    ]) {
+        const classify = probe("(" + highGraphics + ")", {
+            navigator:{userAgent:name.includes("Apple") ? "iPhone" : "Android"},
+            screen:{width,height}, devicePixelRatio:ratio,
+        });
+        const gl = {getExtension:key=>key==="EXT_color_buffer_float"?{}:null,
+            MAX_TEXTURE_SIZE:1, RENDERER:2, getParameter:key=>key===1?16384:key===2?name:16};
+        assert.equal(classify(gl,null,true),expected,name);
+        assert.equal(classify(null,{limits:{maxTextureDimension2D:16384},info:{description:name}},true),expected,name);
+    }
+});
