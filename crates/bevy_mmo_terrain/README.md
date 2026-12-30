@@ -106,6 +106,6 @@ Call `Contacts::protect_view(eye, mounted)` immediately before `Contacts::update
 
 ### 运行包地面数据
 
-`height_field::decode` 读取小端 f32 原件或 HGT1。HGT1 由四个 FF、ASCII 标识、两维 u32、最低值与步长两个 f64、逐格 u16 组成。写入时每个样本按解码后的 f32 校验，误差最多 0.002 米。可通过 `ScenePack::load_with_heights` 与 `spawn_shared_terrain_chunks` 共享同一份高度。
+`height_field::decode` 读取小端 f32 原件、HGT1 和 HGT2。当前转换器生成无损 HGT2，避免浮点偏移使射线命中另一层。头由四个 FF、ASCII 标识、两维 u32 和字典长度 u32 构成。字典保留原始 f32 位，后面是索引差分的全部低字节、全部高字节。从零开始按 u16 回绕累加，字典最多 65536 项。可通过 `ScenePack::load_with_heights` 与 `spawn_shared_terrain_chunks` 共享同一份高度。
 
 `Models::read` 同时读取 44 字节原始支撑记录和 SRF1。后者以四个 FF 和 ASCII 标识开头，跟随格数、三角形数、高度数三个 u32，再存原始三角形与 f32 高度字典。每段以 u32 起始格、u16 三角形号、u8 高度页号和 u8 控制字开头。低六位是连续格数，高两位 0、1、2 分别表示逐格 u16、重复 u16、连续 u16 的起始值。每页有 65536 个高度。控制字为零时读取一个 f32，供机关按原记录精确移除。机关帧格式不变。转换器位于 bevy_mmo_kit 的 tools/map_geometry.py。

@@ -1,4 +1,4 @@
-"""运行包高度与支撑面。原件只读，量化误差逐点核对，机关精确格保留原始位。"""
+"""运行包高度与支撑面。原件只读，高度字典和机关精确格保留原始位。"""
 from hashlib import sha256
 import math
 import os
@@ -7,39 +7,30 @@ import struct
 import tempfile
 
 SUPPORT = b"\xff\xff\xff\xffSRF1"
-HEIGHT = b"\xff\xff\xff\xffHGT1"
-HEADER = struct.Struct("<8sIIdd")
+HEIGHT = b"\xff\xff\xff\xffHGT2"
+HEADER = struct.Struct("<8sIII")
 RUN = struct.Struct("<IHBB")
 FLOAT = struct.Struct("<f")
-LIMIT = 0.002
-
-
-def _scale(values):
-    if not all(map(math.isfinite, values)):
-        raise ValueError("存在非有限高度")
-    low = min(values, default=0.)
-    step = (max(values, default=low) - low) / 65535
-    if step > 2 * LIMIT:
-        raise ValueError(f"高度量化步长 {step} 米超过限制")
-    return low, step
-
-
-def _quantize(value, low, step):
-    q = round((value - low) / step) if step else 0
-    restored, = FLOAT.unpack(FLOAT.pack(low + q * step))
-    if abs(restored - value) > LIMIT:
-        raise ValueError(f"高度 {value} 还原为 {restored}，误差超过 {LIMIT} 米")
-    return q
 
 
 def heights(raw, grid):
+    """按原始位去重，按高度排序。相邻索引差分，低字节和高字节分开存放。"""
     x, z = grid
     if min(grid) < 2 or len(raw) != x * z * 4:
         raise ValueError(f"高度网格 {grid} 实际 {len(raw)} 字节")
-    values = struct.unpack(f"<{x*z}f", raw)
-    low, step = _scale(values)
-    samples = [_quantize(v, low, step) for v in values]
-    return HEADER.pack(HEIGHT, x, z, low, step) + struct.pack(f"<{len(samples)}H", *samples)
+    unique = dict.fromkeys(bits for bits, in struct.iter_unpack("<4s", raw))
+    if len(unique) > 65536 or not all(math.isfinite(FLOAT.unpack(b)[0]) for b in unique):
+        raise ValueError(f"高度字典 {len(unique)} 项，超过 16 位容量或含非有限值")
+    palette = {b: i for i, b in enumerate(sorted(unique, key=FLOAT.unpack))}
+    low, high = bytearray(), bytearray()
+    previous = 0
+    for bits, in struct.iter_unpack("<4s", raw):
+        index = palette[bits]
+        delta = (index - previous) & 65535
+        low.append(delta & 255)
+        high.append(delta >> 8)
+        previous = index
+    return HEADER.pack(HEIGHT, x, z, len(palette)) + b"".join(palette) + low + high
 
 
 def supports(raw, cells, removed=b""):
