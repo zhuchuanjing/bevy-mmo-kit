@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import prefab
+from . import prefab
 
 
 class AnimationOwners(unittest.TestCase):

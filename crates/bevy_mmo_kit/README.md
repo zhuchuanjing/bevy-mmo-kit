@@ -13,7 +13,8 @@ Integrated Bevy 0.20 runtime. Add `EngineShaders` after the asset plugin. Use se
 
 - Deserialize scene batches and terrain scales with `manifest::Map` and vegetation with `manifest::Grass`. Call `Grass::validate` with the byte length of the instance buffer before creating meshes.
 - Use `detectBackend` with a separate script directory per graphics backend. `audioSupport` reports missing worklet features and PCM sharing eligibility. Pass its `shared` field to `audioBridge`. Both transports run with ordinary Wasm memory.
-- `tools.transcode` encodes raw ASTC and layered KTX2 assets to BC7. It needs astc-encoder-py, NumPy, Pillow, etcpak and texture2ddecoder.
+- `tools.texture.write_ktx` and `tools.bc.write_ktx` accept `array=True` for a single-layer array. One layer still defaults to a regular 2D texture. `tools.ktx2.read_ktx2` returns the exact KTX2 `layer_count` and the number of payload layers in `layers`. Use `tools.ktx2.layer_count(path)` to inspect just the header.
+- `tools.transcode` preserves the array binding and encodes raw ASTC and layered KTX2 assets to BC7. It needs astc-encoder-py, NumPy, Pillow, etcpak and texture2ddecoder.
 
 ## Checks
 
@@ -21,7 +22,7 @@ Run `cargo test --workspace` from the repository root. From this package, run `p
 
 ## Offline pipeline
 
-The tools package also reads UnityWeb scene graphs and skeletal meshes, converts binary scenery batches, samples terrain, rasterizes navigation masks, handles KTX2 mip chains, and packages Wasm. Use `tools.blocking.RASTER` to locate the standalone Rust rasterizer. Supply map-specific surface classification and height conventions in the application. Texture tests require Pillow, texture2ddecoder and etcpak. Run `python3 -B -m unittest discover -s tools -t .` to check the Python tools.
+The tools package also reads UnityWeb scene graphs and skeletal meshes, converts binary scenery batches, samples terrain, rasterizes navigation masks, handles KTX2 mip chains, and packages Wasm. Use `tools.blocking.RASTER` to locate the standalone Rust rasterizer. Supply map-specific surface classification and height conventions in the application. Texture tests require Pillow, NumPy, astc-encoder-py, texture2ddecoder and etcpak. Run `python3 -B -m unittest discover -s tools -t .` to check the Python tools.
 
 For record storage tests, run `dotnet run --project tests/Records.csproj -- /path/to/temporary/redis.sock` with an isolated Redis instance. The application supplies the roster size and recovery period. It maps the internal creation and delivery results to its own protocol.
 

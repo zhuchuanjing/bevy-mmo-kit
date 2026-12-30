@@ -1,9 +1,8 @@
 """保持透明覆盖率的 mip 链和 KTX2 块布局。"""
-import struct
+from .ktx2 import KTX2, _write_ktx
 import numpy as np
 from PIL import Image, ImageFilter
 
-KTX2 = b"\xabKTX 20\xbb\r\n\x1a\n"
 ASTC_4X4_SRGB = 158
 ASTC_6X6_SRGB = 166
 
@@ -83,17 +82,6 @@ def levels(raw, cutoff, ground):
         yield fill_transparent_edges(mip) if cutoff else mip
 
 
-def write_ktx(path,w,h,layers,data,block=4):
-    # KHR_DF_MODEL_ASTC, BT.709, sRGB, 128 位块。KTX2 偏移表从最大 mip 起，负载从最小 mip 起。
-    dfd=struct.pack("<IIHH8B8BHBBIII",44,0,2,40,162,1,2,0,block-1,block-1,0,0,16,0,0,0,0,0,0,0,0,127,0,0,0,0xffffffff)
-    start=80+24*len(data)
-    header=KTX2+struct.pack("<13I2Q",BLOCKS[block],1,w,h,0,layers if layers>1 else 0,1,len(data),0,start,len(dfd),0,0,0,0)
-    body=bytearray(dfd)
-    body.extend(bytes(-(start+len(body))%16))
-    offsets=[]
-    for mip in reversed(data):
-        offsets.append(struct.pack("<QQQ",start+len(body),len(mip),len(mip)))
-        body.extend(mip)
-    tmp=path.with_suffix(".part")
-    tmp.write_bytes(header+b''.join(reversed(offsets))+body)
-    tmp.replace(path)
+def write_ktx(path, w, h, layers, data, block=4, *, array=False):
+    """写入 ASTC。单层默认是二维图，作为数组绑定时传 array=True。"""
+    _write_ktx(path, w, h, layers, data, BLOCKS[block], 162, block, array)

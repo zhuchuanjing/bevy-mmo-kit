@@ -90,8 +90,9 @@ def convert(source: Path, dest: Path, fmt: dict, threshold: int = 0) -> int:
             if len(blocks) != (padded_w // 4) * (padded_h // 4) * 16:
                 raise ValueError(f"{source} 级别 {level} 的块数错误")
             encoded.extend(blocks)
-        levels.append(bytes(encoded))
-    write_ktx(dest, src["width"], src["height"], src["layers"], levels, fmt["vk"], fmt["model"])
+        levels.append(encoded)
+    write_ktx(dest, src["width"], src["height"], src["layers"], levels, fmt["vk"], fmt["model"],
+              array=src["layer_count"] != 0)
     return dest.stat().st_size
 
 
