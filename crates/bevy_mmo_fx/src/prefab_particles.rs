@@ -189,7 +189,7 @@ impl Sources {
                 || matches!(src.shape,0|4) && (!src.radius.is_finite() || src.radius < 0.)
                 || src.shape==4 && !(0. ..=90.).contains(&src.cone_angle)
                 || src.speed_limit.is_some_and(|[speed,damp]| !speed.is_finite() || speed<0. || !(0. ..=1.).contains(&damp))
-                || src.random_direction && (src.shape != 0 || src.mesh.is_some() || src.legacy.is_some())
+                || src.random_direction && (!matches!(src.shape, 0 | 4) || src.mesh.is_some() || src.legacy.is_some())
             {
                 return Err(format!("粒子节点 {} 形状、网格或发射参数错误", src.node));
             }
@@ -302,6 +302,11 @@ impl Seed {
     fn range(&mut self, [lo, hi]: [f32; 2]) -> f32 {
         lo + (hi - lo) * self.next()
     }
+    fn direction(&mut self) -> Vec3 {
+        let z = self.next() * 2. - 1.;
+        let xy = Vec2::from_angle(self.next() * std::f32::consts::TAU) * (1. - z * z).sqrt();
+        xy.extend(z)
+    }
     fn xyz(&mut self) -> Vec3 {
         Vec3::new(self.next(), self.next(), self.next()) * 2. - Vec3::ONE
     }
@@ -357,21 +362,22 @@ impl Emitter {
         } else {
             match self.shape {
                 0 => {
-                    let mut direction = || {
-                        let z = rng.next() * 2. - 1.;
-                        let xy = Vec2::from_angle(rng.next() * std::f32::consts::TAU) * (1. - z * z).sqrt();
-                        xy.extend(z)
-                    };
-                    let radial = direction();
-                    let initial = if self.random_direction { direction() } else { radial };
+                    let radial = rng.direction();
+                    let initial = if self.random_direction { rng.direction() } else { radial };
                     (radial * self.radius * rng.next().cbrt(), initial)
                 }
                 4 => {
                     // 圆锥底面均匀发射，离中心越远，速度越接近发射锥的外侧。
                     let radial=Vec2::from_angle(rng.next()*std::f32::consts::TAU);
                     let fraction=rng.next().sqrt();
-                    let (sin,cos)=(self.cone_angle.to_radians()*fraction).sin_cos();
-                    ((radial*self.radius*fraction).extend(0.),(radial*sin).extend(cos))
+                    // 随机方向独立于圆锥底面上的出生点。未启用时保留原角度与抽样次序。
+                    let initial = if self.random_direction {
+                        rng.direction()
+                    } else {
+                        let (sin, cos) = (self.cone_angle.to_radians() * fraction).sin_cos();
+                        (radial * sin).extend(cos)
+                    };
+                    ((radial * self.radius * fraction).extend(0.), initial)
                 }
                 5 => (rng.xyz() * self.extent * 0.5, Vec3::Z),
                 2 => {
@@ -738,6 +744,36 @@ mod tests {
             assert!((pos.distance(p.origin) - 0.25).abs() < 1e-5);
             assert!((vel.length() - 1.).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn cone_samples_disk_with_independent_random_direction() {
+        let mut src = emitter();
+        src.legacy = None;
+        src.mesh = None;
+        src.shape = 4;
+        src.cone_angle = 30.;
+        src.radius = 2.;
+        src.rate = [10., 10.];
+        src.random_direction = true;
+        let mut seed = Seed(6);
+        let mut radial_sum = 0.;
+        let mut outward = 0;
+        let mut below = 0;
+        for _ in 0..4096 {
+            let p = src.birth(&mut seed, Affine3A::IDENTITY, Vec3::ZERO, 0., 0.);
+            assert_eq!(p.origin.z, 0.);
+            assert!(p.origin.length() <= 2.000001 && (p.velocity.length() - 2.).abs() < 1e-5);
+            radial_sum += p.origin.length_squared() / 4.;
+            outward += u32::from(p.origin.dot(p.velocity) > 0.);
+            below += u32::from(p.velocity.z < 0.);
+        }
+        assert!((0.47..0.53).contains(&(radial_sum / 4096.)));
+        assert!((1800..2300).contains(&outward));
+        assert!((1800..2300).contains(&below));
+        let textures = HashMap::from([(1, (Handle::default(), Handle::default()))]);
+        let sources = Sources { emitters: vec![src] };
+        assert!(sources.prepare(1, &mut Assets::default(), &textures).is_ok());
     }
 
     #[test]
