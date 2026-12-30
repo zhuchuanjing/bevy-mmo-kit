@@ -1,6 +1,6 @@
 //! 静态地物在可见范围内按当前细节档合并。仍由 Bevy 做视锥剔除、阴影选择和可见行重排。
-use super::{Detail, Grass, Surface, switch};
-use crate::scene::LandscapeChunk;
+use super::{Detail, Grass, Kind, Surface, geometry, residency::LastViews, switch};
+use crate::{scene::LandscapeChunk, scenery::pages::Pages};
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
     camera::{
@@ -114,14 +114,22 @@ struct Topology {
 struct Candidate {
     owner: Entity,
     mesh: AssetId<Mesh>,
-    words: Vec<u8>,
 }
 
-// 索引、法线和两个 UV 必须精确匹配当前细节档。草、骨骼、透明混合和动态机关不进入表。
-fn encode(mesh: &Mesh) -> Option<(usize, Vec<u32>, Vec<u8>)> {
+// 待匹配时只核对材质所需属性和拓扑，不为每个候选再保留一份 52 字节/顶点的副本。
+fn inspect(mesh: &Mesh) -> Option<(usize, Vec<u32>)> {
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return None;
     }
+    let n = vertices(mesh, None)?;
+    let ids = mesh.indices()?;
+    if ids.is_empty() || !ids.len().is_multiple_of(3) || ids.iter().any(|i| i >= n) {
+        return None;
+    }
+    Some((n, ids.iter().map(|id| id as u32).collect()))
+}
+
+fn vertices(mesh: &Mesh, bytes: Option<&mut Vec<u8>>) -> Option<usize> {
     let (Values::Float32x3(xyz), Values::Float32x3(normals), Values::Float32x2(uv), Values::Float32x2(light), colors) = (
         mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()?,
         mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL).ok()?,
@@ -135,11 +143,13 @@ fn encode(mesh: &Mesh) -> Option<(usize, Vec<u32>, Vec<u8>)> {
     if n == 0 || n > 65535 || [normals.len(), uv.len(), light.len(), colors.len()].iter().any(|&v| v != n) {
         return None;
     }
-    let ids = mesh.indices()?;
-    if ids.is_empty() || !ids.len().is_multiple_of(3) || ids.iter().any(|i| i >= n) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(n * 52);
+    let Some(bytes) = bytes else {
+        return match colors {
+            Values::Float32x4(c) if c.iter().all(|v| v[3] == 1.) => Some(n),
+            Values::Unorm8x4(c) if c.iter().all(|v| v[3] == 255) => Some(n),
+            _ => None,
+        };
+    };
     for i in 0..n {
         let color = match colors {
             Values::Float32x4(c) if c[i][3] == 1. => c[i],
@@ -150,17 +160,41 @@ fn encode(mesh: &Mesh) -> Option<(usize, Vec<u32>, Vec<u8>)> {
             bytes.extend_from_slice(&f.to_le_bytes());
         }
     }
-    Some((n, ids.iter().map(|id| id as u32).collect(), bytes))
+    Some(n)
 }
 
-fn table(rows: &[Candidate]) -> Image {
-    let len: usize = rows.iter().map(|v| v.words.len()).sum();
+// 跨帧匹配时首个候选的顶点可能已转交渲染世界。仅使用该实体仍驻留的原页，
+// 按初次装配的索引和顶点顺序还原目标档，不触发下载或上传另一份独立网格。
+fn restore(chunk: &LandscapeChunk, pages: &Pages, level: usize, detail: Option<&Detail>) -> Mesh {
+    let mesh = chunk.rebuild_with(pages);
+    if level == 0 {
+        return mesh;
+    }
+    let levels = &detail.expect("分档实例缺少网格记录").levels;
+    let baked = chunk.baked_levels(&mesh, pages, levels.kind == Kind::CompactCrown).expect("实例的驻留分档索引无效");
+    if let Some(mut ids) = baked {
+        geometry::indexed(&mesh, std::mem::take(&mut ids[level - 1]))
+    } else {
+        geometry::levels(&mesh, levels.kind, 2. * levels.half.max_element())[level - 1].take()
+    }.expect("实例的目标网格档位无效")
+}
+
+fn table(rows: &[Candidate], key: &Topology, meshes: &Assets<Mesh>, restore: impl Fn(&Candidate) -> Mesh) -> Image {
+    let len = rows.len() * key.vertices * 52;
     let pixels = len.div_ceil(16);
     let height = pixels.div_ceil(2048);
     let width = pixels.div_ceil(height);
     let mut bytes = Vec::with_capacity(width * height * 16);
     for row in rows {
-        bytes.extend_from_slice(&row.words);
+        let rebuilt;
+        let mesh = if let Some(mesh) = meshes.get(row.mesh).filter(|m| m.try_attribute(Mesh::ATTRIBUTE_POSITION).is_ok()) {
+            mesh
+        } else {
+            rebuilt = restore(row);
+            assert!(rebuilt.indices().unwrap().iter().eq(key.indices.iter().map(|&i| i as usize)), "实例重建拓扑不一致");
+            &rebuilt
+        };
+        assert_eq!(vertices(mesh, Some(&mut bytes)), Some(key.vertices), "实例顶点属性发生变化");
     }
     bytes.resize(width * height * 16, 0);
     Image::new(
@@ -263,13 +297,13 @@ impl Batches {
         if obj.prepared.contains_key(&mesh) || obj.pending.iter().any(|k| self.waiting[k].iter().any(|r| r.mesh == mesh)) {
             return;
         }
-        let Some((vertices, indices, words)) = meshes.get(mesh).and_then(encode) else { return };
+        let Some((vertices, indices)) = meshes.get(mesh).and_then(inspect) else { return };
         let key = Arc::new(Topology { base: obj.base.clone(), level, vertices, indices });
         let candidates = self.waiting.entry(key.clone()).or_default();
         if candidates.len() == 1 {
             ready.push(key.clone());
         }
-        candidates.push(Candidate { owner, mesh, words });
+        candidates.push(Candidate { owner, mesh });
         obj.pending.push(key);
     }
 }
@@ -284,6 +318,8 @@ fn batch(
     mut props: ResMut<Assets<Props>>,
     mut crowns: ResMut<Assets<Crowns>>,
     mut removed: RemovedComponents<Mesh3d>,
+    resident: Option<Res<LastViews>>,
+    chunks: Query<&LandscapeChunk>,
     changed: Query<
         (
             Entity,
@@ -291,7 +327,6 @@ fn batch(
             &LandscapeChunk,
             Option<&MeshMaterial3d<Surface>>,
             Option<&MeshMaterial3d<Grass>>,
-            Option<&Detail>,
             Option<&MeshTag>,
         ),
         (Changed<Mesh3d>, With<Repeated>, Without<VisibilityRange>),
@@ -300,7 +335,7 @@ fn batch(
         (Entity, &Mesh3d, &ChildOf),
         (Changed<Mesh3d>, With<bevy::camera::visibility::RenderLayers>, Without<LandscapeChunk>),
     >,
-    details: Query<&Detail>,
+    mut details: Query<&mut Detail>,
 ) {
     let cache = &mut *cache;
     let mut reclaimed = false;
@@ -336,10 +371,11 @@ fn batch(
     }
 
     let mut ready = Vec::new();
-    for (id, mesh, chunk, surface, grass, detail, tag) in &changed {
+    for (id, mesh, chunk, surface, grass, tag) in &changed {
         if chunk.prototype().is_some() {
             continue;
         }
+        let detail = details.get(id).ok();
         if !cache.objects.contains_key(&id) {
             if tag.is_some() {
                 continue;
@@ -388,7 +424,12 @@ fn batch(
             let take = if rest.len() == per_group + 1 { rest.len() } else { per_group.min(rest.len()) };
             let (rows, next) = rest.split_at(take);
             rest = next;
-            let extension = VertexTable { texture: images.add(table(rows)) };
+            let image = table(rows, &key, &meshes, |candidate| {
+                let chunk = chunks.get(candidate.owner).expect("实例缺少地物分区");
+                let pages = &resident.as_ref().expect("实例缺少驻留管理器").pages;
+                restore(chunk, pages, key.level, details.get(candidate.owner).ok())
+            });
+            let extension = VertexTable { texture: images.add(image) };
             let paint = match &key.base {
                 Base::Prop(base) => {
                     Paint::Prop(base.clone(), props.add(Props { base: surfaces.get(base).unwrap().clone(), extension }))
@@ -403,15 +444,28 @@ fn batch(
                 let obj = cache.objects.get_mut(&candidate.owner).unwrap();
                 obj.pending.retain(|k| *k != key);
                 let row = Row { first: (i * key.vertices) as u32, group: group.clone() };
-                for (id, source) in obj.active.into_iter().flatten() {
-                    if candidate.mesh == source {
+                // 跨帧匹配时原网格已上传。仅从 Assets 移除不会回收 GPU，必须释放
+                // 所有档位（含共用同一网格的相邻档）的旧句柄，让 Bevy 发出 Unused。
+                let mut selected = candidate.mesh;
+                if let Ok(mut detail) = details.get_mut(candidate.owner)
+                    && let Some(levels) = Arc::get_mut(&mut detail.levels)
+                {
+                    for handle in &mut levels.mesh {
+                        if handle.id() == candidate.mesh {
+                            *handle = group.mesh.clone();
+                            selected = group.mesh.id();
+                        }
+                    }
+                }
+                for pass in 0..obj.active.len() {
+                    if let Some((id, source)) = obj.active[pass] && candidate.mesh == source {
+                        obj.active[pass] = Some((id, selected));
                         obj.apply(&mut commands, id, &row);
                     }
                 }
-                // 非平移静态块各档的句柄只属于这个物件。原编号保留给 LOD 选择器，
-                // 实际提交已切换为共享网格，不继续保留原来每实例独占的 GPU 网格。
+                // 同帧匹配时阻止原网格首次上传。
                 meshes.remove(candidate.mesh);
-                obj.prepared.insert(candidate.mesh, row);
+                obj.prepared.insert(selected, row);
             }
         }
     }
@@ -430,7 +484,7 @@ fn select(
 ) {
     let obj = cache.objects.get_mut(&owner).unwrap();
     let pass = usize::from(shadow);
-    let previous = obj.active[pass].and_then(|(_, raw)| obj.prepared.get(&raw));
+    let previous = obj.active[pass].filter(|&(entity, _)| entity == id).and_then(|(_, raw)| obj.prepared.get(&raw));
     if previous.is_some_and(|row| row.group.mesh.id() == mesh) {
         return;
     }
@@ -481,17 +535,103 @@ mod tests {
         app.world_mut().spawn((chunk, Repeated, Mesh3d(mesh), MeshMaterial3d(mat))).id()
     }
 
+    fn encoded(mesh: &Mesh) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        vertices(mesh, Some(&mut bytes)).unwrap();
+        bytes
+    }
+
+    // 四顶点的 MSP1 原页。中档按 [3, 2, 1] 重排顶点，远档复用中档。
+    fn stream(world: &mut World, x: f32, paint: &Handle<Surface>) -> Entity {
+        use crate::{scene::Landscape, scenery::pages::Reader};
+        let mut page = vec![0u8; 56];
+        page.extend(3u32.to_le_bytes());
+        page.extend([3u16, 2, 1].map(u16::to_le_bytes).concat());
+        page.extend(0u32.to_le_bytes());
+        let mut raw = b"MSP1".to_vec();
+        raw.extend([1u32, 1, 1].map(u32::to_le_bytes).concat());
+        raw.extend([0u8; 32]);
+        raw.extend((page.len() as u32).to_le_bytes());
+        raw.extend(12u32.to_le_bytes());
+        raw.extend([0u16, 1, 2, 3, 2, 1].map(u16::to_le_bytes).concat());
+        raw.extend([4u32, 0, 0, 0, 0, 20, 2].map(u32::to_le_bytes).concat());
+        raw.extend([x, 0., 0., 1.].map(f32::to_le_bytes).concat());
+        raw.extend([0u8; 56]);
+        raw.extend([0u16, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1].map(u16::to_le_bytes).concat());
+        raw.extend(b"LOD1");
+        raw.extend([1u32, 0, 0, 56, 56, 24].map(u32::to_le_bytes).concat());
+        raw.extend(b"LOD1");
+        let mut reader = Reader::new(&raw, 1).unwrap();
+        let (mesh, instance) = reader.read(4, 6, true, false).unwrap();
+        reader.finish().unwrap();
+        let chunk = LandscapeChunk::instance(&mesh, instance.unwrap());
+        let mut resident = world.resource_mut::<LastViews>();
+        resident.pages.insert(chunk.pages().next().unwrap(), page);
+        let mesh = chunk.rebuild_with(&resident.pages);
+        let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        world.spawn((Landscape, chunk, Repeated, Mesh3d(handle), MeshMaterial3d(paint.clone()), ViewVisibility::VISIBLE)).id()
+    }
+
+    #[test]
+    fn late_match_releases_extracted_lods_and_reuses_shadow_rows() {
+        use super::super::{MainCamera, SceneSun, prepare};
+        let mut app = app();
+        app.init_resource::<LastViews>().add_systems(PostUpdate, (prepare, switch).chain().before(batch));
+        let world = app.world_mut();
+        let camera = world.spawn((MainCamera, Transform::from_xyz(31., 0., 0.),
+            Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() }))).id();
+        world.spawn((SceneSun, DirectionalLight { shadow_maps_enabled: true, ..default() }));
+        let paint = world.resource_mut::<Assets<Surface>>().add(Surface::actor(default(), None, None, 0., false));
+        let first = stream(world, 0., &paint);
+        app.update();
+
+        // 模拟真实 RENDER_WORLD 提取。网格数据已移出，只有驻留页可以恢复它。
+        let world = app.world_mut();
+        let old = &world.get::<Detail>(first).unwrap().levels.mesh;
+        assert_ne!(old[0], old[1]);
+        assert_eq!(old[1], old[2]);
+        let original = [0, 1].map(|i| {
+            let Handle::Strong(handle) = &old[i] else { panic!("测试网格缺少强句柄") };
+            (old[i].id(), Arc::downgrade(handle))
+        });
+        let expected = original.each_ref().map(|(id, _)| {
+            let mut meshes = world.resource_mut::<Assets<Mesh>>();
+            encoded(&meshes.get_mut_untracked(*id).unwrap().take_gpu_data().unwrap())
+        });
+        let second = stream(world, 3., &paint);
+        app.update();
+        assert!(original.iter().all(|(_, h)| h.upgrade().is_none()));
+        for distance in [31., 100., 31.] {
+            app.world_mut().get_mut::<Transform>(camera).unwrap().translation.x = distance;
+            app.update();
+            let world = app.world();
+            let detail = world.get::<Detail>(first).unwrap();
+            assert_eq!(world.get::<Mesh3d>(first), world.get::<Mesh3d>(second));
+            assert_eq!(detail.levels.mesh[1], detail.levels.mesh[2]);
+            assert_eq!(detail.proxy.is_some(), distance == 31.);
+            for (entity, level) in [(first, detail.tier), (detail.proxy.unwrap_or(first), 1)] {
+                assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, detail.levels.mesh[level]);
+                let group = &world.get::<MeshMaterial3d<Props>>(entity).unwrap().0;
+                let image = &world.resource::<Assets<Props>>().get(group).unwrap().extension.texture;
+                let bytes = world.resource::<Assets<Image>>().get(image).unwrap().data.as_ref().unwrap();
+                let row = &expected[level.min(1)];
+                assert_eq!(&bytes[..row.len()], row);
+                assert_eq!(world.get::<MeshTag>(entity).unwrap().value, 0);
+            }
+        }
+    }
+
     #[test]
     fn instance_rows_are_bit_exact_and_validate_topology() {
-        let (_, _, row) = encode(&prop(42.)).unwrap();
+        let row = encoded(&prop(42.));
         let vertex = [42f32, 0., 0., 0.3, 0.4, 0.5, 0.6, 0.1, 0.2, 0.9, 0., 0., 1.];
         assert_eq!(row[..52], vertex.map(f32::to_le_bytes).concat());
         let mut bad = prop(1.);
         bad.insert_indices(Indices::U16(vec![0, 1, 3]));
-        assert!(encode(&bad).is_none());
+        assert!(inspect(&bad).is_none());
         let mut translucent = prop(1.);
         translucent.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0., 0., 0., 0.75]; 3]);
-        assert!(encode(&translucent).is_none());
+        assert!(inspect(&translucent).is_none());
     }
 
     #[test]
@@ -518,8 +658,8 @@ mod tests {
         let tex = w.resource::<Assets<Image>>().get(&binding.texture).unwrap();
         assert_eq!(tex.texture_descriptor.format, TextureFormat::Rgba32Uint);
         let pixels = tex.data.as_ref().unwrap();
-        assert_eq!(&pixels[..156], &encode(&prop(1.)).unwrap().2);
-        assert_eq!(&pixels[156..312], &encode(&prop(42.)).unwrap().2);
+        assert_eq!(&pixels[..156], &encoded(&prop(1.)));
+        assert_eq!(&pixels[156..312], &encoded(&prop(42.)));
         app.world_mut().entity_mut(first).remove::<Mesh3d>();
         app.update();
         assert!(app.world().get::<MeshTag>(first).is_none());

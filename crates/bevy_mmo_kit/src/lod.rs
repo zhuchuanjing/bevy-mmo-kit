@@ -321,7 +321,7 @@ fn prepare(
         };
         levels.iter().any(Option::is_some).then_some((bounds, levels))
     });
-    let built: Vec<_> = jobs.into_iter().zip(results).map(|((mesh, kind, _, _, _), result)| {
+    let built: Vec<_> = jobs.into_iter().zip(results).map(|((mesh, kind, _, chunk, _), result)| {
         result.map(|(bounds, [mid, far])| {
             let medium = mid.as_ref().map_or_else(|| mesh.clone(), |_| meshes.reserve_handle());
             let distant = far.as_ref().map_or_else(|| medium.clone(), |_| meshes.reserve_handle());
@@ -332,7 +332,10 @@ fn prepare(
                 center: bounds.center.into(),
                 half: bounds.half_extents.into(),
             });
-            shared.insert((kind, mesh.id()), Arc::downgrade(&levels));
+            // 非平移实例的源网格由分区独占。不要留下弱引用，合批时可以原位替换各档强句柄。
+            if chunk.is_none_or(|chunk| chunk.topology().is_none()) {
+                shared.insert((kind, mesh.id()), Arc::downgrade(&levels));
+            }
             levels
         })
     }).collect();

@@ -338,18 +338,23 @@ impl TerrainMaterial {
 pub fn ground_weather(mats: &mut Assets<TerrainMaterial>, extended: &mut Assets<ExtendedTerrain>, weather: Vec4, mask: &Handle<Image>) {
     let changed = |previous: Vec4| (previous - weather).abs().max_element() >= 0.001
         || (weather == Vec4::ZERO && previous != Vec4::ZERO);
-    if mats.iter().any(|(_, material)| changed(material.weather)) {
-        for (_, material) in mats.iter_mut() {
-            material.weather = weather;
-            material.snow_mask = Some(mask.clone());
-        }
+    macro_rules! update {
+        ($assets:ident $(, $base:ident)?) => {
+            if $assets.iter().any(|(_, m)| changed(m$(.$base)?.weather)) {
+                // 保留全组原有的同步时机，仅跳过数据已相同的材质。
+                let ids: Vec<_> = $assets.iter().filter_map(|(id, m)| {
+                    (m$(.$base)?.weather != weather || m$(.$base)?.snow_mask.as_ref() != Some(mask)).then_some(id)
+                }).collect();
+                for id in ids {
+                    let mut m = $assets.get_mut(id).unwrap();
+                    m$(.$base)?.weather = weather;
+                    m$(.$base)?.snow_mask = Some(mask.clone());
+                }
+            }
+        };
     }
-    if extended.iter().any(|(_, material)| changed(material.base.weather)) {
-        for (_, material) in extended.iter_mut() {
-            material.base.weather = weather;
-            material.base.snow_mask = Some(mask.clone());
-        }
-    }
+    update!(mats);
+    update!(extended, base);
 }
 
 /// 生成地表分块网格并挂上地表材质。
@@ -676,7 +681,11 @@ pub fn bind_weather_roof(
         ($assets:ident, $added:ident $(, $base:ident)?) => {{
             if roof.is_changed() {
                 $added.clear();
-                for (_, material) in $assets.iter_mut() {
+                let ids: Vec<_> = $assets.iter().filter_map(|(id, m)| {
+                    (m$(.$base)?.roof_grid != roof.grid || m$(.$base)?.roof != roof.image).then_some(id)
+                }).collect();
+                for id in ids {
+                    let mut material = $assets.get_mut(id).unwrap();
                     material$(.$base)?.roof_grid = roof.grid;
                     material$(.$base)?.roof = roof.image.clone();
                 }
@@ -684,6 +693,7 @@ pub fn bind_weather_roof(
                 for event in $added.read() {
                     if let AssetEvent::Added { id } = *event
                         && let Some(mut material) = $assets.get_mut(id)
+                        && (material$(.$base)?.roof_grid != roof.grid || material$(.$base)?.roof != roof.image)
                     {
                         material$(.$base)?.roof_grid = roof.grid;
                         material$(.$base)?.roof = roof.image.clone();

@@ -52,17 +52,24 @@ pub(super) fn map_jobs<T: Sync, R: Send + 'static>(
 pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] {
     let Ok(Values::Float32x3(pos)) = mesh.try_attribute(Mesh::ATTRIBUTE_POSITION) else { return [None, None] };
     let Some(indices) = mesh.indices() else { return [None, None] };
-    let original: Vec<u32> = indices.iter().map(|i| i as u32).collect();
-    if original.is_empty() {
-        return [None, None];
-    }
-    let mut last = original.len();
+    let mut last = indices.len();
+    if last == 0 { return [None, None]; }
+    // 地面按顶点格生成索引，其余种类只在原索引是短整数时才需要展开。
+    let expanded;
+    let original: &[u32] = match indices {
+        _ if matches!(kind, Kind::Ground | Kind::CompactGround) => &[],
+        Indices::U32(ids) => ids,
+        Indices::U16(ids) => {
+            expanded = ids.iter().map(|&i| u32::from(i)).collect::<Vec<_>>();
+            &expanded
+        }
+    };
     [false, true].map(|far| {
         let ids = match kind {
             Kind::Ground | Kind::CompactGround => ground(pos, far, kind == Kind::CompactGround),
             Kind::Grass | Kind::CompactGrass => {
                 let Some(Values::Float32x2(roots)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
-                grass(&original, roots, far, kind == Kind::CompactGrass)
+                grass(original, roots, far, kind == Kind::CompactGrass)
             }
             Kind::Actor | Kind::Prop | Kind::Crown | Kind::CompactCrown => {
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。
@@ -71,7 +78,7 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
                     Kind::Crown | Kind::CompactCrown => 0.08,
                     _ => 0.035,
                 };
-                model(pos, &original, extent, error, kind == Kind::CompactCrown, far)
+                model(pos, original, extent, error, kind == Kind::CompactCrown, far)
             }
         };
         if ids.is_empty() || ids.len() * 100 > last * 94 {
@@ -84,20 +91,40 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
 
 pub(super) fn indexed(mesh: &Mesh, mut ids: Vec<u32>) -> Option<Mesh> {
     if ids.is_empty() { return None; }
-    let mut remap = vec![u32::MAX; mesh.count_vertices()];
+    let vertices = mesh.count_vertices();
     let mut used = Vec::new();
-    for id in &mut ids {
-        let v = &mut remap[*id as usize];
-        if *v == u32::MAX {
-            *v = used.len() as u32;
-            used.push(*id as usize);
+    // 最多 65535 个点时，重映射表和输出都能用 16 位。保留 0xffff 作为未映射标记。
+    // 先释放临时表和宽索引，再分配各顶点属性，避免三份数据同时常驻。
+    let indices = if vertices.min(ids.len()) <= u16::MAX as usize {
+        let mut remap = vec![u16::MAX; vertices];
+        Indices::U16(ids.into_iter().map(|id| {
+            let slot = &mut remap[id as usize];
+            if *slot == u16::MAX {
+                *slot = used.len() as u16;
+                used.push(id);
+            }
+            *slot
+        }).collect())
+    } else {
+        let mut remap = vec![u32::MAX; vertices];
+        for id in &mut ids {
+            let slot = &mut remap[*id as usize];
+            if *slot == u32::MAX {
+                *slot = used.len() as u32;
+                used.push(*id);
+            }
+            *id = *slot;
         }
-        *id = *v;
-    }
+        if used.len() <= u16::MAX as usize {
+            Indices::U16(ids.into_iter().map(|i| i as u16).collect())
+        } else {
+            Indices::U32(ids)
+        }
+    };
     let mut out = Mesh::new(mesh.primitive_topology(), RenderAssetUsages::RENDER_WORLD);
     macro_rules! gather {
         ($values:expr, $format:ident) => {
-            Values::$format(used.iter().map(|&i| $values[i]).collect())
+            Values::$format(used.iter().map(|&i| $values[i as usize]).collect())
         };
     }
     for (attr, values) in mesh.attributes() {
@@ -112,8 +139,7 @@ pub(super) fn indexed(mesh: &Mesh, mut ids: Vec<u32>) -> Option<Mesh> {
         };
         out.insert_attribute(attr.clone(), data);
     }
-    out.insert_indices(Indices::U32(ids));
-    out.compress_indices();
+    out.insert_indices(indices);
     // 使用原始关节边界，避免切档改变可见性。
     out.set_skinned_mesh_bounds(mesh.skinned_mesh_bounds().cloned());
     Some(out)
@@ -155,6 +181,22 @@ fn grass(ids: &[u32], roots: &[[f32; 2]], far: bool, compact: bool) -> Vec<u32> 
 mod tests {
     use super::*;
     use crate::grass::{self, Shape};
+
+    #[test]
+    fn compact_indices_preserve_high_source_ids_and_restart_boundary() {
+        let source = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, (0..65538).map(|i| [i as f32, 0., 0.]).collect::<Vec<_>>());
+        let short = indexed(&source, vec![65537, 0, 65537]).unwrap();
+        assert_eq!(short.indices(), Some(&Indices::U16(vec![0, 1, 0])));
+        assert_eq!(short.attribute(Mesh::ATTRIBUTE_POSITION), Some(&Values::Float32x3(vec![[65537., 0., 0.], [0.; 3]])));
+        for count in [65535, 65536] {
+            let ids = (0..count).chain([0, 1, 2]).collect();
+            let out = indexed(&source, ids).unwrap();
+            let indices = out.indices().unwrap();
+            assert_eq!(matches!(indices, Indices::U16(_)), count == 65535);
+            assert!(indices.iter().eq((0..count as usize).chain([0, 1, 2])));
+        }
+    }
 
     #[test]
     fn level_edges_winding_area_and_cliff() {

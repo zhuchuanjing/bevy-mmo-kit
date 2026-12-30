@@ -3,63 +3,33 @@ use bevy::{
     mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology},
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
-    render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat},
+    render::render_resource::{RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat},
     shader::ShaderRef,
 };
-#[derive(Asset, TypePath, AsBindGroup, Clone, Debug, PartialEq)]
-#[bind_group_data(PlantKey)]
+mod binding;
+use binding::ContactUniform;
+
+#[derive(Asset, TypePath, Clone, Debug, PartialEq)]
 pub struct Grass {
-    #[texture(0)]
-    #[sampler(1)]
     diffuse: Handle<Image>,
-    #[texture(2)]
-    #[sampler(3)]
     light: Handle<Image>,
-    // 绑定 4 按字段顺序上传。风动和接触形变读取前 39 个 vec4，天气数据接在其后。
-    #[uniform(4)]
     params: Vec4,
-    #[uniform(4)]
     ground: Vec4,
-    #[uniform(4)]
-    contacts: [Vec4; 37],
-    #[texture(8)]
+    contacts: ContactUniform,
     coverage: Option<Handle<Image>>,
     exact_coverage: bool,
     billboard: bool,
     #[cfg(feature = "ground-weather")]
-    #[uniform(4)]
     pub(crate) snow: Vec4,
     #[cfg(feature = "ground-weather")]
-    #[texture(12)]
-    #[sampler(13)]
     pub(crate) snow_mask: Option<Handle<Image>>,
     #[cfg(feature = "ground-weather")]
-    #[uniform(4)]
     pub(crate) roof_grid: Vec4,
     #[cfg(feature = "ground-weather")]
-    #[texture(14)]
     pub(crate) roof: Option<Handle<Image>>,
 }
 
-#[test]
-fn grass_binding_4_bytes() {
-    // 校验绑定 4 中所有向量的真实偏移，尤其是接触记录之后的天气起点。
-    let contacts = std::array::from_fn(|i| Vec4::splat((i + 1) as f32));
-    let mut buffer = bevy::render::render_resource::encase::UniformBuffer::new(Vec::<u8>::new());
-    buffer.write(&_GrassAsBindGroupUniformStructBindGroup4 {
-        params: &Vec4::X,
-        ground: &Vec4::Y,
-        contacts: &contacts,
-        #[cfg(feature = "ground-weather")]
-        snow: &Vec4::Z,
-        #[cfg(feature = "ground-weather")]
-        roof_grid: &Vec4::W,
-    }).unwrap();
-    let count = if cfg!(feature = "ground-weather") { 41 } else { 39 };
-    let expected: Vec<_> = [Vec4::X, Vec4::Y].into_iter().chain(contacts).chain([Vec4::Z, Vec4::W]).take(count)
-        .flat_map(|row| row.to_array()).flat_map(f32::to_le_bytes).collect();
-    assert_eq!(buffer.into_inner(), expected);
-}
+pub(crate) use binding::upload_contacts;
 
 /// 一个局部接触体。坐标使用实际世界中的脚底位置，正向为行进朝向。
 #[derive(Clone, Copy)]
@@ -77,6 +47,7 @@ pub struct Contacts {
     last_view: [Vec4; 2],
     tails: Vec<(Entity, Vec3)>,
     data: [Vec4; 32],
+    uniforms: binding::Uniforms,
 }
 
 impl Contacts {
@@ -123,10 +94,7 @@ impl Contacts {
         contact_data[35..].copy_from_slice(&self.last_view);
         self.last_view.copy_from_slice(&contact_data[33..35]);
         // 新载入的地块也要收到静止人物的位置；静止时不反复标记材质变更。
-        let changed: Vec<_> = grass.iter().filter_map(|(id, g)| (g.contacts != contact_data).then_some(id)).collect();
-        for id in changed {
-            grass.get_mut(id).unwrap().contacts = contact_data;
-        }
+        self.uniforms.update(grass, contact_data);
         self.data = data;
     }
 }
@@ -150,7 +118,7 @@ fn contacts_track_feet_and_recover_after_passage() {
     tick(&mut state, actor(12., true));
     assert!(state.data[1].x > 11.);
     state.update(&mut assets, 0.1, Vec3::ZERO, std::iter::empty());
-    assert_eq!(assets.get(&handle).unwrap().contacts[0].w, 0.);
+    assert_eq!(assets.get(&handle).unwrap().contacts.values[0].w, 0.);
 }
 
 impl Grass {
@@ -160,7 +128,7 @@ impl Grass {
             light,
             params: Vec4::new(0.38, wind[0], wind[1], wind[2]),
             ground: Vec4::new(min.x, -min.y, size.x, size.y),
-            contacts: [Vec4::ZERO; 37],
+            contacts: default(),
             coverage: None,
             exact_coverage: false,
             billboard: shape == Shape::Billboard,
@@ -182,7 +150,7 @@ impl Grass {
 
     pub fn crown(diffuse: Handle<Image>, light: Handle<Image>, coverage: Option<Handle<Image>>, lighting: f32, cutoff: f32) -> Self {
         Self {
-            contacts: [Vec4::ZERO; 37],
+            contacts: default(),
             diffuse,
             light,
             coverage,

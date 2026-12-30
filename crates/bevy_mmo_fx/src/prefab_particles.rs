@@ -3,12 +3,11 @@ use bevy_mmo_core::curve::{Key, PropertyKey, property, sample, validate_property
 use crate::prefab::{PlaybackTime, Surface};
 use crate::prefab_glass::Glass;
 use crate::prefab_glow::Glow;
+use crate::sprite_emitter::write_quads;
 use bevy::{
-    asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
     math::Affine3A,
-    mesh::{Indices, PrimitiveTopology},
     platform::time::Instant,
     prelude::*,
 };
@@ -557,7 +556,6 @@ pub fn animate<C: Component>(
         let mut positions = Vec::with_capacity(4 * particles.len());
         let mut colors = Vec::with_capacity(4 * particles.len());
         let mut uv = Vec::with_capacity(4 * particles.len());
-        let mut indices = Vec::with_capacity(6 * particles.len());
         for p in particles.iter() {
             let t = p.age / p.life;
             let (travel, acceleration) = if src.damping == 1. {
@@ -609,7 +607,6 @@ pub fn animate<C: Component>(
             }
             let (sin, cos) = (p.angle + p.spin * p.age).sin_cos();
             let (r, u) = ((r * cos + u * sin) * size * 0.5, (u * cos - r * sin) * size * 0.5);
-            let idx = positions.len() as u32;
             positions.extend([center - r - u, center + r - u, center + r + u, center - r + u].map(|point| inv.transform_point3(point).to_array()));
             let grid = src.tiles.unwrap_or(UVec2::ONE);
             let total = grid.x * grid.y;
@@ -621,18 +618,8 @@ pub fn animate<C: Component>(
             let b = a + Vec2::ONE / grid.as_vec2();
             uv.extend([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]]);
             colors.extend([color.to_array(); 4]);
-            indices.extend([idx, idx + 1, idx + 2, idx, idx + 2, idx + 3]);
         }
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-            .with_inserted_indices(Indices::U32(indices));
-        if let Some(mut prev) = meshes.get_mut(&handle.0) {
-            *prev = mesh
-        } else {
-            handle.0 = meshes.add(mesh)
-        }
+        write_quads(positions, uv, colors, None, bevy::asset::RenderAssetUsages::RENDER_WORLD, &mut meshes, &mut handle);
         visibility.set_if_neq(Visibility::Inherited);
     }
 }
@@ -658,6 +645,38 @@ mod tests {
 
     fn cloud(source: Arc<Emitter>) -> Cloud {
         Cloud { source, particles: vec![], seed: Seed(1), delay: 0., fired: false, last: None, time: PlaybackTime::new(None) }
+    }
+
+    #[test]
+    fn cloud_replaces_extracted_quads_without_adding_normals() {
+        use bevy::{asset::RenderAssetUsages, mesh::{Indices, VertexAttributeValues}};
+
+        #[derive(Component)]
+        struct Eye;
+        let mut app = App::new();
+        let mut clock = Time::<()>::default();
+        clock.advance_by(std::time::Duration::from_millis(250));
+        app.insert_resource(clock).init_resource::<Assets<Mesh>>().add_systems(Update, animate::<Eye>);
+        app.world_mut().spawn((Eye, GlobalTransform::IDENTITY));
+        let id = app.world_mut().spawn((
+            cloud(Arc::new(emitter())), GlobalTransform::IDENTITY, Mesh3d::default(), Visibility::Hidden,
+        )).id();
+        let mut previous = None;
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(*app.world().get::<Visibility>(id).unwrap(), Visibility::Inherited);
+            let key = app.world().get::<Mesh3d>(id).unwrap().0.id();
+            assert_eq!(*previous.get_or_insert(key), key);
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let mesh = meshes.get_mut_untracked(key).unwrap();
+            assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
+            let gpu = mesh.take_gpu_data().unwrap();
+            assert_eq!(gpu.count_vertices(), 28);
+            assert!(!gpu.contains_attribute(Mesh::ATTRIBUTE_NORMAL));
+            assert!(matches!(gpu.indices(), Some(Indices::U16(ix)) if ix.len() == 42));
+            let Some(VertexAttributeValues::Float32x2(uv)) = gpu.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
+            assert_eq!(uv[..4], [[0., 0.], [1., 0.], [1., 1.], [0., 1.]]);
+        }
     }
 
     #[test]

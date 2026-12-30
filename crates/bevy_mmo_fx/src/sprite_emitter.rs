@@ -197,21 +197,49 @@ pub fn write_sprites(sprites: &[Sprite], camera: &Transform, meshes: &mut Assets
     let mut positions = Vec::with_capacity(n);
     let mut uv = Vec::with_capacity(n);
     let mut colors = Vec::with_capacity(n);
-    let mut indices = Vec::with_capacity(sprites.len() * 6);
     for sprite in sprites.iter() {
-        let i = positions.len() as u32;
         let Sprite { center: p, right: r, up: u, color, uv_min: a, uv_max: b } = *sprite;
         positions.extend([p - r - u, p + r - u, p + r + u, p - r + u].map(|v| v.to_array()));
         uv.extend([[a.x, b.y], [b.x, b.y], [b.x, a.y], [a.x, a.y]]);
         colors.extend([color.to_array(); 4]);
-        indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
-    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    write_quads(positions, uv, colors, Some((-*camera.forward()).to_array()), RenderAssetUsages::default(), meshes, handle);
+}
+
+fn quad_indices(count: usize) -> Indices {
+    // 65535 是图形后端的图元重启值。按整批顶点数直接分配，避免先生成一份宽索引。
+    let mut indices = if count <= u16::MAX as usize / 4 {
+        Indices::U16(Vec::with_capacity(count * 6))
+    } else {
+        Indices::U32(Vec::with_capacity(count * 6))
+    };
+    indices.extend((0..count as u32).flat_map(|quad| {
+        let i = quad * 4;
+        [i, i + 1, i + 2, i, i + 2, i + 3]
+    }));
+    indices
+}
+
+// 两类发射器共用面片装配。公开的精灵写入接口继续保留主世界可读的网格。
+pub(crate) fn write_quads(
+    positions: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    normal: Option<[f32; 3]>,
+    usage: RenderAssetUsages,
+    meshes: &mut Assets<Mesh>,
+    handle: &mut Mesh3d,
+) {
+    let n = positions.len();
+    debug_assert!(n.is_multiple_of(4) && uv.len() == n && colors.len() == n);
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![(-*camera.forward()).to_array(); n])
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(Indices::U32(indices));
+        .with_inserted_indices(quad_indices(n / 4));
+    if let Some(normal) = normal {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; n]);
+    }
     if let Some(mut old) = meshes.get_mut(&handle.0) {
         *old = mesh;
     } else {
@@ -222,6 +250,48 @@ pub fn write_sprites(sprites: &[Sprite], camera: &Transform, meshes: &mut Assets
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quad_indices_keep_triangle_order_and_skip_u16_restart() {
+        for count in [0, 1, 16_383, 16_384, 16_385] {
+            let indices = quad_indices(count);
+            assert_eq!(matches!(&indices, Indices::U16(_)), count < 16_384);
+            assert_eq!(indices.len(), count * 6);
+            for (slot, index) in indices.iter().enumerate() {
+                assert_eq!(index, slot / 6 * 4 + [0, 1, 2, 0, 2, 3][slot % 6]);
+            }
+        }
+    }
+
+    #[test]
+    fn extracted_sprites_reuse_handle_and_refresh_bounds() {
+        use bevy::{camera::primitives::{Aabb, MeshAabb}, mesh::VertexAttributeValues};
+
+        let mut meshes = Assets::default();
+        let mut handle = Mesh3d::default();
+        let mut previous = None;
+        for x in [0., 8.] {
+            let sprite = Sprite {
+                center: Vec3::X * x, right: Vec3::X, up: Vec3::Y, color: Vec4::ONE,
+                uv_min: Vec2::ZERO, uv_max: Vec2::ONE,
+            };
+            write_sprites(&[sprite], &Transform::IDENTITY, &mut meshes, &mut handle);
+            assert_eq!(*previous.get_or_insert(handle.0.id()), handle.0.id());
+            let mesh = meshes.get_mut_untracked(&handle.0).unwrap();
+            assert_eq!(mesh.asset_usage, RenderAssetUsages::default());
+            mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            let bounds = Aabb::from_min_max(Vec3::new(x - 1., -1., 0.), Vec3::new(x + 1., 1., 0.));
+            assert_eq!(mesh.get_aabb(), Some(bounds));
+            let gpu = mesh.take_gpu_data().unwrap();
+            assert_eq!(mesh.get_aabb(), Some(bounds));
+            assert!(mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).is_err() && mesh.try_indices().is_err());
+            assert_eq!(gpu.attribute(Mesh::ATTRIBUTE_NORMAL), Some(&VertexAttributeValues::Float32x3(vec![[0., 0., 1.]; 4])));
+            assert_eq!(gpu.attribute(Mesh::ATTRIBUTE_UV_0), Some(&VertexAttributeValues::Float32x2(vec![
+                [0., 1.], [1., 1.], [1., 0.], [0., 0.],
+            ])));
+            assert_eq!(gpu.attribute(Mesh::ATTRIBUTE_COLOR), Some(&VertexAttributeValues::Float32x4(vec![[1.; 4]; 4])));
+        }
+    }
 
     fn group() -> EmitterGroup {
         let mut group: EmitterGroup = serde_json::from_str(

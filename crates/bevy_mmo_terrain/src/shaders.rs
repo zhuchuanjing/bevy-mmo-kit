@@ -69,8 +69,14 @@ pub struct TerrainShaderPlugin;
 
 impl bevy::prelude::Plugin for TerrainShaderPlugin {
     fn build(&self, app: &mut bevy::prelude::App) {
+        use bevy::{asset::AssetEventSystems, prelude::{IntoScheduleConfigs, PostUpdate}};
+        let upload = crate::grass::upload_contacts.before(AssetEventSystems);
+        #[cfg(feature = "ground-weather")]
+        let upload = upload.after(crate::scene::bind_weather_roof);
+        app.add_systems(PostUpdate, upload);
         let registry = app.world().resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>();
         for (path, source) in embedded_sources() {
+            let path = path.strip_prefix("embedded://").unwrap_or(path);
             registry.insert_asset(std::path::PathBuf::from(path), std::path::Path::new(path), source.as_bytes().to_vec());
         }
     }

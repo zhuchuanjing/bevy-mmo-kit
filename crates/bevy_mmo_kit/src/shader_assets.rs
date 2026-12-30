@@ -33,12 +33,11 @@ impl Plugin for EngineShaders {
             prefab_glass: "embedded://bevy_mmo_fx/shaders/prefab_glass.wesl",
             prefab_glow: "embedded://bevy_mmo_fx/shaders/prefab_glow.wesl",
         });
-        app.add_plugins((render::ShaderPlugin, bevy_mmo_environment::shaders::ShaderPlugin));
+        app.add_plugins((terrain::TerrainShaderPlugin, render::ShaderPlugin, bevy_mmo_environment::shaders::ShaderPlugin));
         ui::configure(ui::ShaderPaths { ui_image: "embedded://bevy_mmo_ui/shaders/ui_image.wesl" });
 
         let registry = app.world().resource::<EmbeddedAssetRegistry>();
         for (uri, source) in [
-            terrain::embedded_sources(),
             avatar::embedded_sources(),
             fx::embedded_sources(),
             ui::embedded_sources(),

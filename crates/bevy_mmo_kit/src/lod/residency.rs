@@ -1,13 +1,16 @@
 //! 只管理显式登记的静态世界坐标网格。地形高度、寻路、屋顶和镜头遮挡均独立于网格。
 use super::{Detail, geometry};
 use crate::{scene::LandscapeChunk, scenery::pages::{Page, PageLoader, Pages, Streaming}};
-use std::{collections::{HashMap, HashSet}, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 use async_lock::Semaphore;
 use bevy::{
-    camera::{primitives::Aabb, visibility::{RenderLayers, VisibilityRange}},
+    camera::{primitives::{Aabb, Frustum}, visibility::{RenderLayers, VisibilityRange}},
+    ecs::entity::EntityHashSet,
     light::{CascadeShadowConfig, NotShadowCaster},
-    math::Affine3A,
+    math::Vec3A,
+    platform::collections::HashSet,
     prelude::*,
+    shape::ViewFrustum,
     tasks::{block_on, poll_once, Task},
 };
 
@@ -53,7 +56,7 @@ pub(super) struct LastViews {
     pub(super) pages: Pages,
     requests: HashMap<Page, Task<Result<Vec<u8>, String>>>,
     failures: HashMap<Page, (u8, String)>,
-    waiting: Vec<Entity>,
+    waiting: Vec<(f32, Entity)>,
     instances: HashMap<usize, Handle<Mesh>>,
     cameras: Vec<(Transform, Mat4)>,
     shadows: Vec<(Vec3, f32)>,
@@ -70,12 +73,35 @@ impl LastViews {
     }
 }
 
+// 分区包围盒已经是世界坐标。按相机预取四侧和近裁面，保留原来不测远裁面的约定。
+struct ViewPlanes([(Vec4, Vec3A); ViewFrustum::FAR_PLANE_IDX]);
+
+impl ViewPlanes {
+    fn new(frustum: &Frustum) -> Self {
+        Self(std::array::from_fn(|i| {
+            let plane = frustum.half_spaces[i];
+            (plane.normal_d(), plane.normal().abs())
+        }))
+    }
+
+    #[inline]
+    fn intersects(&self, bounds: &Aabb) -> bool {
+        let center = bounds.center.extend(1.);
+        for &(plane, normal) in &self.0 {
+            if plane.dot(center) + normal.dot(bounds.half_extents) <= 0. {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 // 阴影只需覆盖镜头内、最外级联以内的接收点。沿光线移动投影物的包围盒，
 // 对每个裁剪面求可能相交的时间区间。区间没有交集才剔除，保留镜头外的投影物。
 struct ShadowSweep([(Vec4, f32); 6]);
 
 impl ShadowSweep {
-    fn new(frustum: &bevy::camera::primitives::Frustum, camera: &Transform, sun: Vec3, distance: f32) -> Self {
+    fn new(frustum: &Frustum, camera: &Transform, sun: Vec3, distance: f32) -> Self {
         let mut planes = frustum.half_spaces.map(|plane| plane.normal_d());
         let back = *camera.back();
         planes[5] = back.extend(distance - back.dot(camera.translation));
@@ -148,42 +174,47 @@ pub(super) fn update(
     last.cameras.extend(keys());
     last.shadows.clear();
     last.shadows.extend(shadows());
-    let views: Vec<_> = views().map(|(_, transform, projection, _)| {
+    let entering = last.entering;
+    let views: Vec<_> = views().filter(|_| !entering || focus.is_none()).map(|(_, transform, projection, _)| {
         let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
         let sweeps: Vec<_> = last.shadows.iter().map(|&(sun, distance)|
             ShadowSweep::new(&frustum, transform, sun, distance)).collect();
-        (transform.translation, frustum, sweeps)
+        (transform.translation, ViewPlanes::new(&frustum), sweeps)
     }).collect();
     // 等候中的实体不等于真正卸载。只在需求集合缩小时扫描已驻留块的共享引用。
     let mut reclaim = dropped;
-    let mut previous = std::mem::take(&mut last.waiting);
+    let tracked = !(last.pages.is_empty() && last.requests.is_empty() && last.failures.is_empty() && last.instances.is_empty());
+    let mut previous = EntityHashSet::default();
+    if tracked && !reclaim { previous.extend(last.waiting.iter().map(|&(_, id)| id)); }
     let mut retained = Vec::new();
-    let mut restore = Vec::new();
+    let mut restore = std::mem::take(&mut last.waiting);
+    restore.clear();
     for (entity, chunk, resident, range, detail) in &chunks {
-        // 从角色脚下到分区包围盒的水平距离。大地块的中心可能在角色几十米外。
-        let pad = if resident { RELEASE } else if last.entering { 0. } else { PREFETCH };
+        let pad = if resident { RELEASE } else if entering { 0. } else { PREFETCH };
         let bounds = chunk.bounds;
         let center = Vec3::from(bounds.center);
         let half = Vec3::from(bounds.half_extents);
-        let expanded = Aabb { center: bounds.center, half_extents: bounds.half_extents + pad };
-        let distance = focus.map(|point| ((center.xz() - point).abs() - half.xz()).max(Vec2::ZERO).length_squared());
-        let near = distance.is_some_and(|d| d <= START_RADIUS * START_RADIUS);
-        let needed = near || (!(last.entering && focus.is_some()) && views.iter().any(|(eye, frustum, sweeps)| {
+        let in_view = views.iter().any(|(eye, frustum, sweeps)| {
             let delta = center - *eye;
             if let Some(range) = range {
                 // 草簇由 Bevy 按包围盒中心判断距离，保留整圈，转身时无需重新装配。
                 return delta.length_squared() <= (range.end_margin.end + pad).powi(2);
             }
             // 与 Bevy 的三维剔除一致，不额外施加球形远裁面，保留超宽屏边缘和水面反射。
-            if (delta.abs() - half).max(Vec3::ZERO).length_squared() <= (96. + pad).powi(2)
-                || frustum.intersects_obb(&expanded, &Affine3A::IDENTITY, true, false) {
+            if (delta.abs() - half).max(Vec3::ZERO).length_squared() <= (96. + pad).powi(2) {
                 return true;
             }
-            sweeps.iter().any(|sweep| sweep.intersects(&expanded))
-        }));
-        if needed {
-            retained.push(chunk);
+            let expanded = Aabb { center: bounds.center, half_extents: bounds.half_extents + pad };
+            frustum.intersects(&expanded) || sweeps.iter().any(|sweep| sweep.intersects(&expanded))
+        });
+        // 视图内已经驻留的块无需重算装配优先级。其余以脚下到分区边缘的水平距离为准。
+        let distance = if resident && in_view { None } else {
+            focus.map(|point| ((center.xz() - point).abs() - half.xz()).max(Vec2::ZERO).length_squared())
+        };
+        if in_view || distance.is_some_and(|d| d <= START_RADIUS * START_RADIUS) {
+            if tracked { retained.push(chunk); }
             if !resident {
+                if !previous.is_empty() { previous.remove(&entity); }
                 let distance = distance.unwrap_or_else(|| views.iter().map(|(eye, _, _)| ((center - *eye).abs() - half).max(Vec3::ZERO).length_squared()).fold(f32::INFINITY, f32::min));
                 restore.push((distance, entity));
             }
@@ -197,19 +228,13 @@ pub(super) fn update(
             commands.entity(entity).remove::<(Mesh3d, Detail)>();
         }
     }
-    if !reclaim && !previous.is_empty() {
-        let still_needed: HashSet<_> = restore.iter().map(|&(_, id)| id).collect();
-        reclaim = previous.iter().any(|entity| !still_needed.contains(entity));
-    }
-    previous.clear();
-    last.waiting = previous;
     // 只有卸载或撤销未完成任务时，才需要按内容摘要重算所有共享引用。
-    if reclaim {
-        let mut wanted = HashSet::new();
+    if tracked && (reclaim || !previous.is_empty()) {
+        let mut wanted = HashSet::with_capacity(retained.len());
         let mut instances = HashSet::new();
         for chunk in retained {
             wanted.extend(chunk.pages());
-            if let Some((key, _)) = chunk.prototype() { instances.insert(key); }
+            if !last.instances.is_empty() && let Some((key, _)) = chunk.prototype() { instances.insert(key); }
         }
         last.failures.retain(|key, _| wanted.contains(key));
         last.requests.retain(|key, _| wanted.contains(key));
@@ -217,7 +242,7 @@ pub(super) fn update(
         last.instances.retain(|key, _| instances.contains(key));
     }
     restore.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-    last.waiting.extend(restore.into_iter().map(|(_, id)| id));
+    last.waiting = restore;
     if !last.waiting.is_empty() {
         assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
     }
@@ -248,20 +273,24 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
     let mut building = HashSet::new();
     let mut copies = Vec::new();
     let background = state.focus.is_some() && !state.entering;
-    state.waiting.retain(|&id| {
+    state.waiting.retain(|&(_, id)| {
+        // 网络和装配两个名额都满了，剩余实体原序保留，不再查询其所有页。
+        let full = background && jobs.len() >= BACKGROUND_BATCH;
+        if full && state.requests.len() >= 2 * PARALLEL_READS { return true; }
         let chunk = get(id);
         let mut ready = true;
         for page in chunk.pages() {
             if state.pages.contains_key(&page) { continue; }
             ready = false;
+            if state.requests.len() >= 2 * PARALLEL_READS { return true; }
             // 渲染繁忙时最多提前准备下一批，避免把整张地图的解压结果积压在任务里。
-            if state.requests.len() < 2 * PARALLEL_READS && state.failures.get(&page).is_none_or(|(n, _)| *n < 3) {
+            if state.failures.get(&page).is_none_or(|(n, _)| *n < 3) {
                 let load = loader.expect("场景缺少地物分块读取器");
                 state.requests.entry(page).or_insert_with(|| state.reads.start(load, page));
             }
         }
         // 网络仍独立补位，限制首帧后每次交给 LOD 和上传队列的新网格数。
-        if !ready || (background && jobs.len() >= BACKGROUND_BATCH) { return true; }
+        if !ready || full { return true; }
         if let Some((key, translation)) = chunk.prototype() {
             commands.entity(id).insert(Transform::from_translation(translation));
             if state.instances.contains_key(&key) || !building.insert(key) {
@@ -288,6 +317,46 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
 mod tests {
     use super::*;
     use crate::{scene::spawn_terrain_chunks, view::MainCamera};
+
+    #[test]
+    fn world_boxes_match_identity_obb_at_edges_without_far_culling() {
+        use bevy::math::Affine3A;
+        let check = |frustum: &Frustum, bounds: Aabb| {
+            assert_eq!(ViewPlanes::new(frustum).intersects(&bounds),
+                frustum.intersects_obb(&bounds, &Affine3A::IDENTITY, true, false), "{bounds:?}");
+        };
+        let unit = Frustum(ViewFrustum::from_clip_from_world(&Mat4::IDENTITY));
+        let box_at = |center: Vec3| Aabb { center: center.into(), half_extents: Vec3A::splat(0.5) };
+        for edge in [1.5_f32.next_down(), 1.5, 1.5_f32.next_up()] {
+            for direction in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::NEG_Z] {
+                check(&unit, box_at(direction * edge));
+            }
+        }
+        // 单位矩阵的两个 Z 平面同向。用真实透视投影区分近、远裁面。
+        let view = Projection::Perspective(PerspectiveProjection { far: 100., ..default() })
+            .compute_frustum(&GlobalTransform::IDENTITY);
+        let distant = box_at(Vec3::NEG_Z * 500.);
+        assert!(!view.intersects_obb_identity(&distant));
+        assert!(ViewPlanes::new(&view).intersects(&distant));
+        check(&view, distant);
+
+        for pitch in [-0.62, 0.62] {
+            let eye = Transform::from_xyz(180., 14., -47.)
+                .with_rotation(Quat::from_euler(EulerRot::YXZ, 1.27, pitch, 0.));
+            let projection = Projection::Perspective(PerspectiveProjection {
+                aspect_ratio: 2.2, far: 110., ..default()
+            });
+            let frustum = projection.compute_frustum(&GlobalTransform::from(eye));
+            for x in -16..=16 {
+                for z in -16..=16 {
+                    let center = eye.translation + Vec3::new(x as f32 * 13., -8., z as f32 * 17.);
+                    for pad in [0., PREFETCH, RELEASE] {
+                        check(&frustum, Aabb { center: center.into(), half_extents: Vec3A::new(7., 3., 2.) + pad });
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn directional_shadows_only_keep_casters_that_can_reach_visible_receivers() {
@@ -393,6 +462,34 @@ mod tests {
         assert_eq!(count(&app), BACKGROUND_BATCH);
         for _ in 0..3 { app.update(); }
         assert_eq!(count(&app), far.len());
+        assert_eq!(app.world().resource::<Streaming>().pending, 0);
+    }
+
+    #[test]
+    fn moving_reorders_pending_work_without_changing_the_background_budget() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<LastViews>()
+            .init_resource::<Streaming>().add_systems(PostUpdate, update);
+        let world = app.world_mut();
+        let camera = world.spawn((Camera3d::default(), Transform::IDENTITY)).id();
+        let player = world.spawn((crate::view::FocusTarget { height: 1. }, Transform::IDENTITY)).id();
+        let ids: Vec<_> = (0..15).map(|i| {
+            let origin = Vec2::new(40. + 5. * i as f32, 0.);
+            let tile = LandscapeChunk::terrain(vec![0.; 1089].into(), [33, 33], origin, Vec2::splat(32.)).next().unwrap();
+            world.spawn(tile).id()
+        }).collect();
+        let loaded = |app: &App, i| app.world().get::<Mesh3d>(ids[i]).is_some();
+        app.update();
+        assert!((0..15).all(|i| !loaded(&app, i)));
+        app.update();
+        assert!((0..15).all(|i| loaded(&app, i) == (i < BACKGROUND_BATCH)));
+        for id in [player, camera] {
+            app.world_mut().get_mut::<Transform>(id).unwrap().translation.x = 180.;
+        }
+        app.update();
+        assert!((0..15).all(|i| loaded(&app, i) == (i < BACKGROUND_BATCH || i >= 15 - BACKGROUND_BATCH)));
+        app.update();
+        assert!((0..15).all(|i| loaded(&app, i)));
         assert_eq!(app.world().resource::<Streaming>().pending, 0);
     }
 
