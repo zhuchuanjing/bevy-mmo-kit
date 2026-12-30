@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_nav"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Ground height and blocking queries, detour caches and a pathfinding FFI bridge."
 license = "MIT OR Apache-2.0"
@@ -12,5 +12,5 @@ categories = ["game-development", "rendering::data-formats"]
 
 [dependencies]
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "ktx2", "png", "zstd_rust"] }
-bevy_mmo_terrain = { version = "0.1.0", path = "../bevy_mmo_terrain" }
+bevy_mmo_terrain = { version = "0.1.34", path = "../bevy_mmo_terrain" }
 bevy_mmo_camera = { version = "0.1.0", path = "../bevy_mmo_camera" }

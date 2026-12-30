@@ -14,6 +14,7 @@ mod sight;
 pub mod scene_pack;
 pub mod collision;
 mod support_index;
+mod grid_pages;
 pub mod gate_anim;
 pub mod gate_frames;
 #[allow(dead_code)]

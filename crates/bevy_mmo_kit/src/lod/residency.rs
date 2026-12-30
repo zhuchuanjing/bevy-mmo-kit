@@ -44,13 +44,13 @@ impl Reads {
     }
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(super) struct LastViews {
     reads: Reads,
     entering: bool,
     focus: Option<Vec2>,
     prefetch_next: bool,
-    pages: Pages,
+    pub(super) pages: Pages,
     requests: HashMap<Page, Task<Result<Vec<u8>, String>>>,
     failures: HashMap<Page, (u8, String)>,
     waiting: Vec<Entity>,
@@ -107,7 +107,7 @@ pub(super) fn update(
     cameras: Query<(&Camera, &Transform, &Projection, Option<&RenderLayers>), With<Camera3d>>,
     targets: Query<&Transform, With<crate::view::FocusTarget>>,
     suns: Query<(&DirectionalLight, &Transform, &CascadeShadowConfig)>,
-    mut last: Local<LastViews>,
+    mut last: ResMut<LastViews>,
     added: Query<(), Added<LandscapeChunk>>,
     mut removed: RemovedComponents<LandscapeChunk>,
     loader: Option<Res<PageLoader>>,

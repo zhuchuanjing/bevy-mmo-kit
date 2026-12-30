@@ -3,6 +3,7 @@
 //! 地图数据由游戏侧按自己的资源目录读取后经 `Parts` 交给这里。引擎不解释地图编号、
 //! 不读任何游戏的资源，也不链接游戏自己的寻路实现：目标格不可达时的落点修正由调用方
 //! 通过 `approach_with` 的闭包给出。
+mod pages;
 use bevy_mmo_camera::camera_probe::{HeightGrid, Occluders};
 use bevy_mmo_terrain::collision::{Blocking, Models};
 use bevy_mmo_terrain::gate_frames::Gates;
@@ -41,6 +42,7 @@ pub struct Parts {
 /// 当前地图的地面：高度查询、通行判定、机关碰撞与绕行缓存。
 #[derive(Resource)]
 pub struct Ground {
+    window: pages::Window,
     pub size: [usize; 2],
     grid: [usize; 2],
     origin: Vec2,
@@ -59,7 +61,7 @@ pub struct Ground {
 impl Ground {
     pub fn new(parts: Parts) -> Self {
         let Parts { map, size, grid, origin, extent, surface, blocking, models, gates, exact, suspended, terrain_floor } = parts;
-        Self { size, grid, origin, extent, routes: default(), blocking, models, gates, exact, suspended, terrain_floor, surface: surface.into(), map }
+        Self { window: default(), size, grid, origin, extent, routes: default(), blocking, models, gates, exact, suspended, terrain_floor, surface: surface.into(), map }
     }
 
     /// 只在世界范围和格点布局完全相同时共享高度场。
@@ -87,6 +89,7 @@ impl Ground {
 
     /// 换一张同尺寸的地图：只替换阻挡并清空绕行缓存。
     pub fn switch_map(&mut self, blocking: Blocking, map: i32) {
+        self.window = default();
         self.blocking = blocking;
         self.map = map;
         self.forget_routes();
@@ -134,7 +137,7 @@ impl Ground {
 
     /// 站人高度：不可通行或悬空地图上没有支撑面时为空。
     pub fn stand(&self, p: Vec2) -> Option<f32> {
-        if !self.valid(p) || (self.suspended && !self.models.has_support(p)) {
+        if !self.region_ready(p) || !self.valid(p) || (self.suspended && !self.models.has_support(p)) {
             return None;
         }
         Some(self.elevation(p))
@@ -142,7 +145,7 @@ impl Ground {
 
     /// 支撑面高度与法线，供角色贴地与摆放地物使用。判定与 `stand` 相同。
     pub fn support(&self, p: Vec2) -> Option<(f32, Vec3)> {
-        if !self.valid(p) || (self.suspended && !self.models.has_support(p)) {
+        if !self.region_ready(p) || !self.valid(p) || (self.suspended && !self.models.has_support(p)) {
             return None;
         }
         let terrain = self.terrain_height(p);

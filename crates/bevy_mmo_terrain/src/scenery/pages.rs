@@ -1,10 +1,14 @@
 //! MSP1 主包保留实际世界坐标、共用拓扑与动态批。属性块按需到达，实例只引用其片段。
 use super::{STRIDE, layout};
+#[path = "pages_lod.rs"]
+mod lod;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
+pub use lod::TerrainLod;
+pub(crate) use lod::read_levels;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -21,8 +25,14 @@ pub struct Page {
 }
 impl Page {
     pub fn file(&self) -> String {
-        let hash: String = self.digest.iter().map(|v| format!("{v:02x}")).collect();
-        format!("{hash}.bin")
+        const HEX: &[u8] = b"0123456789abcdef";
+        let mut name = String::with_capacity(68);
+        for &v in &self.digest {
+            name.push(HEX[(v >> 4) as usize] as char);
+            name.push(HEX[(v & 15) as usize] as char);
+        }
+        name.push_str(".bin");
+        name
     }
     pub fn validate(&self, bytes: &[u8]) -> Result<(), String> {
         if bytes.len() != self.len || Sha256::digest(bytes)[..] != self.digest {
@@ -50,6 +60,7 @@ pub struct Streaming {
 
 pub struct Reader<'a> {
     bytes: &'a [u8],
+    lod: Option<&'a [u8]>,
     remaining: usize,
     faces: Vec<Arc<[u8]>>,
     pages: Vec<Page>,
@@ -60,6 +71,7 @@ pub struct Reader<'a> {
 pub struct Instance {
     pub(crate) page: Page,
     offset: usize,
+    lod: Option<[u32; 2]>,
     head: Box<[u8]>,
     xyz: Arc<[u8]>,
     faces: Arc<[u8]>,
@@ -78,6 +90,7 @@ fn number(bytes: &mut &[u8]) -> Result<usize, String> {
 }
 impl<'a> Reader<'a> {
     pub fn new(mut bytes: &'a [u8], batches: usize) -> Result<Self, String> {
+        let lod = lod::Directory::read(&mut bytes)?.map(|dir| dir.props);
         if take(&mut bytes, 4)? != b"MSP1" {
             return Err("地物主包标记错误".into());
         }
@@ -103,6 +116,7 @@ impl<'a> Reader<'a> {
         }
         Ok(Self {
             bytes,
+            lod,
             remaining,
             faces,
             pages,
@@ -127,6 +141,11 @@ impl<'a> Reader<'a> {
         fixed: bool,
         translated: bool,
     ) -> Result<(Mesh, Option<Instance>), String> {
+        let lod = if let Some(rows) = &mut self.lod {
+            Some([number(rows)? as u32, number(rows)? as u32])
+        } else {
+            None
+        };
         let bytes = &mut self.bytes;
         self.remaining = self.remaining.checked_sub(1).ok_or("地物批次超出主包")?;
         let n = number(bytes)?;
@@ -183,6 +202,7 @@ impl<'a> Reader<'a> {
             Some(Instance {
                 page,
                 offset,
+                lod,
                 head: head.into(),
                 xyz: xyz.into(),
                 faces,
@@ -238,6 +258,21 @@ fn geometry(
 }
 
 impl Instance {
+    pub(crate) fn topology(&self) -> &[u8] {
+        &self.faces
+    }
+
+    pub(crate) fn baked(&self, compact: bool) -> Option<(usize, usize, Option<(Page, u32)>)> {
+        let offset = self.lod?[usize::from(compact)];
+        let (_, stride, width) = layout(&self.head).unwrap();
+        let n = self.xyz.len() / if stride == STRIDE { 6 } else { 12 };
+        Some((
+            n,
+            self.faces.len() / width,
+            (offset != u32::MAX).then_some((self.page, offset)),
+        ))
+    }
+
     /// 射线检测只读取已经验证的世界坐标与索引，不依赖外观页或实例局部变换。
     pub(crate) fn world_geometry(&self) -> (Vec<[f32; 3]>, Vec<u32>) {
         let (_, stride, width) = layout(&self.head).unwrap();

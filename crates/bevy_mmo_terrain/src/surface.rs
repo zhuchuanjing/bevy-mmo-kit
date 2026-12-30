@@ -6,7 +6,7 @@ use bevy::{
     shader::ShaderRef,
 };
 
-#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug, PartialEq)]
 #[bind_group_data(SurfaceKey)]
 pub struct Surface {
     #[texture(0)]

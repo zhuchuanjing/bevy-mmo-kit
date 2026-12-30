@@ -7,12 +7,18 @@ use bevy::{
 };
 use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
+mod pages;
+use pages::WALL_INDEX;
+pub(super) use pages::SUPPORT_INDEX;
+
 // 同桶的相邻墙面和地面共用顶点。索引直接交给 Bevy，不在每次移动或点击时解压。
 #[derive(Default)]
 struct Bucket {
     data: OnceLock<Faces>,
     packed: Option<Packed>,
     support: Option<Arc<Tile>>,
+    // 机关后加在静态面之后。静态页释放时保留当前姿态的尾段。
+    dynamic: usize,
 }
 
 struct Packed {
@@ -101,19 +107,24 @@ pub struct Models {
     triangles: HashMap<IVec2, Bucket>,
     decks: HashMap<IVec2, f32>,
     pages: HashMap<IVec2, Arc<Tile>>,
+    directory: Option<Box<pages::Index>>,
 }
 
 const WALL: &[u8; 8] = b"\xff\xff\xff\xffWAL1";
 
-pub(super) fn strip_walls(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
+pub(super) fn check_removed(data: &[u8], offset: usize, removed: &[u8]) -> io::Result<()> {
     use sha2::{Digest, Sha256};
-    if !data.starts_with(WALL) {
-        return super::gate_frames::strip::<36>(data, removed);
-    }
-    if data.get(16..48) != Some(&Sha256::digest(removed)[..]) {
-        return Err(io::Error::other("墙面桶和机关移除记录不符"));
+    if data.get(offset..offset+32) != Some(&Sha256::digest(removed)[..]) {
+        return Err(io::Error::other("碰撞分区和机关移除记录不符"));
     }
     Ok(())
+}
+
+pub(super) fn strip_walls(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
+    if !data.starts_with(WALL) && !data.starts_with(WALL_INDEX) {
+        return super::gate_frames::strip::<36>(data, removed);
+    }
+    check_removed(data, 16, removed)
 }
 
 fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Bucket>> {
@@ -152,7 +163,7 @@ fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Buc
         }
         let start = raw.len() - bytes.len() - size - points.len();
         let packed = Packed { source: source.clone(), start, points: points.len(), indices: size };
-        if walls.insert(cell, Bucket { data: OnceLock::new(), packed: Some(packed), support: None }).is_some() {
+        if walls.insert(cell, Bucket { packed: Some(packed), ..Default::default() }).is_some() {
             return Err(bad());
         }
     }
@@ -166,8 +177,11 @@ impl Models {
             for (&cell, vertices) in from {
                 let bucket = to.entry(cell).or_default();
                 let mut merged = bucket.expanded().into_owned();
-                merged.extend_from_slice(&vertices.expanded());
+                let incoming = vertices.expanded();
+                let dynamic = bucket.dynamic + incoming.len();
+                merged.extend_from_slice(&incoming);
                 *bucket = Bucket::ready(merged);
+                bucket.dynamic = dynamic;
                 bucket.pack();
             }
         }
@@ -191,7 +205,9 @@ impl Models {
                 if merged.is_empty() {
                     to.remove(cell);
                 } else {
+                    let dynamic = bucket.dynamic - n;
                     *bucket = Bucket::ready(merged);
+                    bucket.dynamic = dynamic;
                     bucket.pack();
                 }
             }
@@ -204,6 +220,10 @@ impl Models {
     }
 
     pub fn read(raw: &[u8], surfaces: &[u8], [w, h]: [usize; 2]) -> io::Result<Self> {
+        if raw.starts_with(WALL_INDEX) || surfaces.starts_with(SUPPORT_INDEX) {
+            let directory = pages::Index::read(raw, surfaces, [w, h])?;
+            return Ok(Self { directory: Some(Box::new(directory)), ..Default::default() });
+        }
         let indexed = raw.starts_with(WALL);
         if (!indexed && raw.len() % 36 != 0) || w == 0 || h == 0 {
             return Err(io::Error::other("walls.bin 碰撞三角面长度或地图尺寸错误"));
@@ -271,6 +291,9 @@ impl Models {
 
     // 半米格限定通路。每段再用 Bevy 网格射线检查身前的低栏和墙面，覆盖跨桶移动。
     fn obstructed(&self, from: Vec2, delta: Vec2, elevation: &impl Fn(Vec2) -> f32) -> bool {
+        if !self.ready_at(from) || !self.ready_at(from + delta) {
+            return true;
+        }
         let Ok(dir) = Dir3::new(Vec3::new(delta.x, 0., -delta.y)) else { return false };
         let length = delta.length();
         let bucket = |p: Vec2| Self::cell(Vec2::new(p.x, -p.y));
@@ -408,6 +431,14 @@ impl Models {
             check(ray_mesh_intersection::<u32>(ray, &Affine3A::IDENTITY,
                 &[vertex(x, z), right, up, vertex(x + 1, z + 1), up, right], None, None, None, Backfaces::Cull));
         });
+        // 命中点之前的未载页可能含有更近的墙面，禁止穿过空白区域拾取。
+        if let (Some(index), Some(hit)) = (&self.directory, nearest) {
+            let mut ready = true;
+            crossed_cells(a / 4., hit.xz() / 4., -bound, bound, |cell| {
+                ready &= index.bucket_ready(cell);
+            });
+            if !ready { return None; }
+        }
         nearest
     }
 }
@@ -431,6 +462,7 @@ fn crossed_cells(a: Vec2, b: Vec2, min: IVec2, max: IVec2, mut visit: impl FnMut
 }
 
 pub struct Blocking {
+    routes: Option<crate::grid_pages::Routes>,
     pub raw: Vec<u8>,
     map: i32,
     width: usize,
@@ -440,9 +472,34 @@ pub struct Blocking {
 
 impl Blocking {
     pub fn from_bytes(file: &str, raw: Vec<u8>, map: i32, width: usize, height: usize, portals: bool) -> io::Result<Self> {
+        if raw.starts_with(crate::grid_pages::MAGIC) {
+            let routes = crate::grid_pages::Routes::parse(&raw, map, width, height)?;
+            return Ok(Self { routes:Some(routes), raw, map, width, height, portals });
+        }
         Grid::read(&raw, map, width, height, portals)
             .ok_or_else(|| io::Error::other(format!("{file} 地图编号、尺寸或长度无效，预期 {width}×{height}，实际 {} 字节", raw.len())))?;
-        Ok(Self { raw, map, width, height, portals })
+        Ok(Self { routes:None, raw, map, width, height, portals })
+    }
+    pub(crate) fn gate_offset(&self, i: usize) -> Option<usize> {
+        if i >= 4*self.width*self.height {return None;}
+        let stride = self.height*2;
+        match &self.routes {
+            None => Some(i+8),
+            Some(r) => r.gate(&self.raw,i/stride,i%stride),
+        }
+    }
+    pub fn pending_pages(&self, center:Vec2, radius:f32)->Vec<String>{
+        self.routes.as_ref().map_or_else(Vec::new, |r| r.pending(center,radius))
+    }
+    pub fn retain_pages(&mut self, center:Vec2, radius:f32) {
+        if let Some(r)=&mut self.routes {r.retain(center,radius);}
+    }
+    pub fn install_page(&mut self, name:&str, data:&[u8])->io::Result<bool>{
+        if let Some(r)=&mut self.routes {return r.install(&self.raw,self.height*2,name,data);}
+        Ok(false)
+    }
+    pub fn ready_at(&self, p:Vec2)->bool{
+        self.routes.as_ref().is_none_or(|r| p.is_finite() && p.min_element()>=0. && p.x<self.width as f32 && p.y<self.height as f32 && r.ready(p))
     }
     // 将角色可达的半米格投影到原版落点修正所需的整米格。
     pub fn route_cells(&self, reachable: &[bool]) -> Vec<u8> {
@@ -457,10 +514,12 @@ impl Blocking {
     }
 
     pub fn grid(&self) -> Grid<'_> {
+        if let Some(r)=&self.routes {return Grid::paged(&self.raw,r,self.width,self.height,self.portals);}
         Grid::read(&self.raw, self.map, self.width, self.height, self.portals).unwrap()
     }
     // 攻击视线按服务端 NPC 的有向门户检查，玩家移动仍沿用 grid()。
     pub fn npc_grid(&self) -> Grid<'_> {
+        if let Some(r)=&self.routes {return Grid::paged(&self.raw,r,self.width,self.height,true);}
         Grid::read(&self.raw, self.map, self.width, self.height, true).unwrap()
     }
 
@@ -469,7 +528,7 @@ impl Blocking {
             return p;
         }
         let grid = self.grid();
-        let clear = |a: Vec2, d: Vec2| grid.clear(a.to_array(), (a + d).to_array()) && !models.obstructed(a, d, &elevation);
+        let clear = |a: Vec2, d: Vec2| self.ready_at(a) && self.ready_at(a+d) && grid.clear(a.to_array(), (a + d).to_array()) && !models.obstructed(a, d, &elevation);
         if delta.length_squared() <= 0.15 * 0.15 && clear(p, delta) {
             return p + delta;
         }

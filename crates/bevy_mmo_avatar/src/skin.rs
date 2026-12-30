@@ -9,6 +9,9 @@ use bevy::{
     prelude::*,
 };
 use serde::Deserialize;
+#[path = "skin_lod.rs"]
+mod skin_lod;
+pub use skin_lod::ActorLod;
 
 #[derive(Deserialize)]
 pub struct Bone {
@@ -36,6 +39,8 @@ pub struct Part {
     pub orb: bool,
     #[serde(default)]
     pub mask: u64,
+    #[serde(default)]
+    pub lod: Option<ActorLod>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -132,6 +137,7 @@ pub fn skeleton<B: Bundle>(commands: &mut Commands, root: Entity, nodes: &[Bone]
 }
 
 pub struct Binding {
+    lod: Option<ActorLod>,
     name: String,
     pub mesh: Handle<Mesh>,
     joints: Vec<usize>,
@@ -182,7 +188,7 @@ impl Part {
             }
             Some(poses.add(self.inv.iter().map(Mat4::from_cols_array).collect::<Vec<_>>()))
         };
-        Ok(Binding { name: self.name, mesh: meshes.add(mesh), joints: self.joints, inverse, parent: self.parent })
+        Ok(Binding { lod: self.lod, name: self.name, mesh: meshes.add(mesh), joints: self.joints, inverse, parent: self.parent })
     }
 }
 
@@ -197,6 +203,9 @@ impl Binding {
             None
         };
         let mut entity = commands.spawn((Name::new(self.name.clone()), Mesh3d(self.mesh.clone()), MeshMaterial3d(material), ChildOf(parent)));
+        if let Some(lod) = &self.lod {
+            entity.insert(lod.clone());
+        }
         if let Some(skin) = skin {
             entity.insert((DynamicSkinnedMeshBounds, skin));
         }
@@ -255,7 +264,7 @@ mod tests {
                 uv: vec![[0.; 2]; 3], indices: vec![0, 1, 2], joints: (0..n).collect(),
                 inv: vec![Mat4::IDENTITY.to_cols_array(); n], weights: vec![[w, 1.-w, 0., 0.]; 3],
                 joint_ids: vec![[(n-1) as u16, 0, 0, 0]; 3], texture: String::new(), spec: None, slot: String::new(),
-                parent: None, orb: false, mask: 0,
+                parent: None, orb: false, mask: 0, lod: None,
             };
             let mut meshes = Assets::default();
             let bind = part.prepare(&mut meshes, &mut Assets::default()).unwrap();
@@ -281,8 +290,8 @@ mod tests {
         let roots = [world.spawn_empty().id(), world.spawn_empty().id()];
         let nodes = [Bone { parent: None, t: Vec3::ZERO, q: Quat::IDENTITY, s: Vec3::ONE }, Bone { parent: Some(0), t: Vec3::Y, q: Quat::IDENTITY, s: Vec3::ONE }];
         let mut poses = Assets::<SkinnedMeshInverseBindposes>::default();
-        let part = Binding { name: "蒙皮件".into(), mesh: default(), joints: vec![1, 0], inverse: Some(poses.add(vec![Mat4::IDENTITY; 2])), parent: None };
-        let rigid = Binding { name: "挂件".into(), mesh: default(), joints: vec![], inverse: None, parent: Some(1) };
+        let part = Binding { lod: None, name: "蒙皮件".into(), mesh: default(), joints: vec![1, 0], inverse: Some(poses.add(vec![Mat4::IDENTITY; 2])), parent: None };
+        let rigid = Binding { lod: None, name: "挂件".into(), mesh: default(), joints: vec![], inverse: None, parent: Some(1) };
         let instances = roots.map(|root| {
             let mut cmd = world.commands();
             let bones = skeleton(&mut cmd, root, &nodes, |_| ()).unwrap();

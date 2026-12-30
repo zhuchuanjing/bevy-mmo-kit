@@ -1,3 +1,5 @@
+@if(INSTANCE_PAGE)
+import bevy_pbr::render::mesh_functions::get_tag;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex,decompress_vertex};
@@ -119,9 +121,61 @@ fn clear_lens(p:vec3<f32>, flex:f32, at:u32) -> vec3<f32> {
     return vec3<f32>(shift.x,-0.85*amount,shift.y);
 }
 
+@if(INSTANCE_PAGE) {
+    // 共享网格只保留本地顶点序号。MeshTag 指向该实例首个顶点，
+    // 不依赖剔除后的绘制顺序，也不假设当前网格在 GPU 缓冲区的起点。
+    @group(constants::MATERIAL_BIND_GROUP) @binding(15) var vertex_table: texture_2d<u32>;
+    struct StaticVertex {
+        position: vec3<f32>, uv: vec2<f32>, uv_b: vec2<f32>, color: vec4<f32>, normal: vec3<f32>,
+    }
+    fn vertex_words(pixel:u32)->vec4<f32>{
+        let w=textureDimensions(vertex_table,0).x;
+        return bitcast<vec4<f32>>(textureLoad(vertex_table,vec2<i32>(i32(pixel%w),i32(pixel/w)),0));
+    }
+    fn static_vertex(first:u32,local:u32)->StaticVertex{
+        // 每顶点 13 个原始浮点字，连续读取四个 RGBA32Uint 像素。
+        let word=(first+local)*13u;
+        let i=word/4u;
+        let a=vertex_words(i);
+        let b=vertex_words(i+1u);
+        let c=vertex_words(i+2u);
+        let d=vertex_words(i+3u);
+        switch (word&3u) {
+            case 0u: {return StaticVertex(a.xyz,vec2<f32>(a.w,b.x),b.yz,vec4<f32>(b.w,c.xy,1.),vec3<f32>(c.zw,d.x));}
+            case 1u: {return StaticVertex(a.yzw,b.xy,b.zw,vec4<f32>(c.xyz,1.),vec3<f32>(c.w,d.xy));}
+            case 2u: {return StaticVertex(vec3<f32>(a.zw,b.x),b.yz,vec2<f32>(b.w,c.x),vec4<f32>(c.yzw,1.),d.xyz);}
+            default: {return StaticVertex(vec3<f32>(a.w,b.xy),b.zw,c.xy,vec4<f32>(c.zw,d.x,1.),d.yzw);}
+        }
+    }
+}
+
 @vertex
 fn vertex(input:Vertex)->GrassVertexOutput{
+@if(INSTANCE_PAGE)
+    let v=static_vertex(get_tag(input.instance_index),u32(input.position.x));
+@else
     let v=decompress_vertex(input,input.instance_index);
+@if(INSTANCE_PAGE && !TREE_CROWN) {
+    // 静态地物的顶点已经位于世界空间。颜色、光照、遮罩和天气仍由原片元程序处理。
+    var out:GrassVertexOutput;
+    out.uv=v.uv;
+    out.uv_b=v.uv_b;
+    out.color=v.color;
+    out.world_position=vec4<f32>(v.position,1.);
+    out.position=position_world_to_clip(v.position);
+    @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
+        out.unclipped_depth=out.position.z;
+        out.position.z=min(out.position.z,1.);
+    }
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS)
+        out.world_normal=v.normal;
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+        out.previous_world_position=out.world_position;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+        out.instance_index=input.instance_index;
+    return out;
+}
+@else {
     var root:vec2<f32>;
     var phase:f32;
     var gain:f32;
@@ -199,4 +253,5 @@ fn vertex(input:Vertex)->GrassVertexOutput{
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index=input.instance_index;
     return out;
+}
 }

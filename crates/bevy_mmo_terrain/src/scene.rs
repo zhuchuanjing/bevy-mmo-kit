@@ -4,7 +4,7 @@ use crate::gate_anim::{Gate, MovingGate};
 use crate::grass::{self, Grass, Shape};
 use crate::river::River;
 use crate::scenery;
-use scenery::pages::{Instance, Page, Pages, Reader};
+use scenery::pages::{Instance, Page, Pages, Reader, TerrainLod, read_levels};
 pub use crate::sight::Sight;
 use crate::surface::Surface;
 use crate::terrain as ground_mesh;
@@ -33,6 +33,7 @@ pub struct LandscapeChunk {
 enum BuildMesh {
     Local(Box<dyn Fn() -> Mesh + Send + Sync>),
     Stream(Instance),
+    Height(Option<(Page,u32)>, Box<dyn Fn() -> Mesh + Send + Sync>),
     Stems(Page, Box<dyn Fn(&[u8]) -> Mesh + Send + Sync>),
 }
 
@@ -45,8 +46,17 @@ impl LandscapeChunk {
         self.parts.iter().filter_map(|part| match part {
             BuildMesh::Stream(instance) => Some(instance.page()),
             BuildMesh::Stems(page, _) => Some(*page),
+            BuildMesh::Height(entry, _) => entry.map(|v| v.0),
             _ => None,
         })
+    }
+
+    /// 用共用拓扑对实例候选分组，最终提交前仍需匹配材质和当前分档。
+    pub fn topology(&self) -> Option<&[u8]> {
+        match self.parts.as_slice() {
+            [BuildMesh::Stream(instance)] if instance.prototype.is_none() => Some(instance.topology()),
+            _ => None,
+        }
     }
 
     pub fn prototype(&self) -> Option<(usize, Vec3)> {
@@ -68,6 +78,58 @@ impl LandscapeChunk {
         })
     }
 
+    pub fn is_baked_terrain(&self) -> bool {
+        matches!(self.parts.as_slice(), [BuildMesh::Height(_, _)])
+    }
+
+    pub fn terrain_lod(heights: std::sync::Arc<[f32]>, grid: [usize; 2], origin: Vec2, size: Vec2, lod: TerrainLod) -> impl Iterator<Item = Self> {
+        ground_mesh::tiles(&heights, grid, origin, size).zip(lod.into_tiles(grid)).map(move |(tile, entry)| {
+            let bounds = tile.bounds(&heights);
+            let h = heights.clone();
+            Self { bounds, parts: vec![BuildMesh::Height(entry, Box::new(move || tile.build(&h)))], compact_colors: false }
+        })
+    }
+
+    /// 合批仅改变基址。沿用原批的各档索引；某一批没有简化时保留它上一档的完整三角形。
+    pub fn baked_levels(&self, mesh: &Mesh, pages: &Pages, compact: bool) -> Result<Option<[Vec<u32>;2]>, String> {
+        let Some(indices) = mesh.indices() else { return Ok(None) };
+        if let [BuildMesh::Height(entry, _)] = self.parts.as_slice() {
+            return read_levels(*entry, pages, mesh.count_vertices(), indices.len()).map(Some);
+        }
+        let mut ranges = Vec::new();
+        let mut changed = [false; 2];
+        let (mut base, mut begin) = (0usize, 0usize);
+        for part in &self.parts {
+            let BuildMesh::Stream(instance) = part else { return Ok(None) };
+            let Some((n,m,entry)) = instance.baked(compact) else { return Ok(None) };
+            let levels = read_levels(entry, pages, n, m)?;
+            for i in 0..2 { changed[i] |= !levels[i].is_empty(); }
+            ranges.push((base as u32, begin..begin+m, levels));
+            base += n;
+            begin += m;
+        }
+        if base != mesh.count_vertices() || begin != indices.len() {
+            return Err(format!("LOD1 合批顶点 {base}/{}，索引 {begin}/{}", mesh.count_vertices(), indices.len()));
+        }
+        if ranges.len() == 1 { return Ok(Some(ranges.pop().unwrap().2)); }
+        let mut out = [Vec::new(),Vec::new()];
+        for i in 0..2 {
+            if !changed[i] { continue; }
+            for (base, range, levels) in &ranges {
+                let ids = if levels[i].is_empty() { &levels[0] } else { &levels[i] };
+                if ids.is_empty() {
+                    match indices {
+                        bevy::mesh::Indices::U16(data) => out[i].extend(data[range.clone()].iter().map(|&v| v as u32)),
+                        bevy::mesh::Indices::U32(data) => out[i].extend_from_slice(&data[range.clone()]),
+                    }
+                } else {
+                    out[i].extend(ids.iter().map(|id| base + id));
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
     pub fn grass(seeds: Vec<[f32;9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> Self {
         let (mesh, build) = grass_part(seeds, min, size, shape, elevation);
         Self { bounds: mesh.get_aabb().expect("草簇缺少顶点"), parts: vec![build], compact_colors: false }
@@ -75,7 +137,7 @@ impl LandscapeChunk {
 
     pub fn rebuild_with(&self, pages: &Pages) -> Mesh {
         let mut parts = self.parts.iter().map(|part| match part {
-            BuildMesh::Local(build) => build(),
+            BuildMesh::Local(build) | BuildMesh::Height(_, build) => build(),
             BuildMesh::Stream(instance) => instance.mesh(pages),
             BuildMesh::Stems(page, build) => build(&pages[page]),
         });
@@ -322,6 +384,20 @@ pub fn spawn_shared_terrain_chunks<M: Material>(
 ) {
     let surface = land.add(material);
     for chunk in LandscapeChunk::terrain(heights, grid, origin, size) {
+        commands.spawn((Landscape, chunk, MeshMaterial3d(surface.clone())));
+    }
+}
+
+/// 使用与地物来自同一份目录的地形分档。
+pub fn spawn_terrain_lod<M: Material>(
+    commands: &mut Commands, land: &mut Assets<M>, material: M, heights: std::sync::Arc<[f32]>,
+    grid: [usize; 2], origin: Vec2, size: Vec2, lod: Option<TerrainLod>,
+) {
+    let Some(lod) = lod else {
+        return spawn_shared_terrain_chunks(commands, land, material, heights, grid, origin, size);
+    };
+    let surface = land.add(material);
+    for chunk in LandscapeChunk::terrain_lod(heights, grid, origin, size, lod) {
         commands.spawn((Landscape, chunk, MeshMaterial3d(surface.clone())));
     }
 }

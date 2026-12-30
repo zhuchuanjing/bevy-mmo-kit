@@ -180,6 +180,103 @@ impl Tile {
     }
 }
 
+/// CPB1 已把连续段按桶切好。核对格号、占用位和高度下标后直接使用，不再散列每个半米格。
+pub(super) fn indexed_tiles(
+    data: &[u8],
+    mut index: &[u8],
+    [w, h]: [usize; 2],
+) -> io::Result<HashMap<IVec2, Arc<Tile>>> {
+    let layout = layout(data)?.ok_or_else(invalid)?;
+    if layout.count > 128 * 128
+        || !data[HEADER..layout.start]
+            .chunks_exact(4)
+            .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite())
+    {
+        return Err(invalid());
+    }
+    let source = Arc::new(Source {
+        layout,
+        data: data.into(),
+    });
+    let mut left = source.layout.count;
+    let mut tiles = HashMap::new();
+    while !index.is_empty() {
+        let (head, rest) = index.split_at_checked(13).ok_or_else(invalid)?;
+        let key = IVec2::new(
+            i16::from_le_bytes(head[..2].try_into().unwrap()) as i32,
+            i16::from_le_bytes(head[2..4].try_into().unwrap()) as i32,
+        );
+        let occupied = u64::from_le_bytes(head[4..12].try_into().unwrap());
+        let n = head[12] as usize;
+        if n == 0 || n > 64 || key.x < 0 || key.y >= 0 {
+            return Err(invalid());
+        }
+        let (rows, rest) = rest.split_at_checked(n * 7).ok_or_else(invalid)?;
+        index = rest;
+        let mut parts = Vec::with_capacity(n);
+        let mut mask = 0u64;
+        let mut prev = (0, 0);
+        for row in rows.chunks_exact(7) {
+            let pos = word(row);
+            let [start, count, skip] = [row[4], row[5], row[6]];
+            if (pos, skip) <= prev
+                || pos < source.layout.start
+                || pos >= data.len()
+                || start >= 64
+                || count == 0
+                || count > 8 - start % 8
+            {
+                return Err(invalid());
+            }
+            prev = (pos, skip);
+            let run = source.layout.run(data, pos)?;
+            let x = key.x as usize * 8 + (start / 8) as usize;
+            let y = (-1 - key.y) as usize * 8 + (start % 8) as usize;
+            let end = usize::from(skip) + usize::from(count);
+            if x >= w
+                || y + count as usize > h
+                || end > run.count
+                || run.first.checked_add(skip as usize) != Some(x * h + y)
+            {
+                return Err(invalid());
+            }
+            if run.mode == 0 {
+                for i in skip as usize..end {
+                    run.height(i)?;
+                }
+            } else if !run.height(end - 1)?.is_finite() {
+                return Err(invalid());
+            }
+            let bits = ((1u64 << count) - 1) << start;
+            if mask & bits != 0 {
+                return Err(invalid());
+            }
+            mask |= bits;
+            parts.push(Span {
+                record: pos as u32,
+                start,
+                count,
+                skip,
+            });
+        }
+        left = left
+            .checked_sub(mask.count_ones() as usize)
+            .ok_or_else(invalid)?;
+        let tile = Arc::new(Tile {
+            source: source.clone(),
+            occupied,
+            parts,
+        });
+        if mask != occupied || tiles.insert(key, tile).is_some() {
+            return Err(invalid());
+        }
+    }
+    if left != 0 {
+        return Err(invalid());
+    }
+    Ok(tiles)
+}
+
 pub(super) fn tiles(
     data: &[u8],
     w: usize,
@@ -292,6 +389,9 @@ pub(super) fn visit(
 }
 
 pub(super) fn strip(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
+    if data.starts_with(super::collision::SUPPORT_INDEX) {
+        return super::collision::check_removed(data, 8, removed);
+    }
     let Some(layout) = layout(data)? else {
         return super::gate_frames::strip::<44>(data, removed);
     };

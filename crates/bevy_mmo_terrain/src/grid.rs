@@ -88,6 +88,7 @@ thread_local! { static SEARCH: RefCell<Search> = RefCell::default(); }
 #[derive(Clone, Copy)]
 pub struct Grid<'a> {
     cells: &'a [u8],
+    paged: Option<(&'a crate::grid_pages::Routes, usize)>,
     stride: usize,
     mesh: bool,
 }
@@ -100,11 +101,26 @@ impl<'a> Grid<'a> {
         if i32::from_le_bytes(header[..4].try_into().ok()?) != map || (w, h) != (width, height) || w == 0 || h == 0 || w > 4096 || h > 4096 || raw.len() != 8 + 4 * w * h {
             return None;
         }
-        Some(Self { cells: &raw[8..], stride: h * 2, mesh })
+        Some(Self { paged: None, cells: &raw[8..], stride: h * 2, mesh })
     }
 
+    pub(crate) fn paged(raw: &'a [u8], routes: &'a crate::grid_pages::Routes, w:usize, h:usize, mesh:bool)->Self {
+        Self { cells:raw, paged:Some((routes,w*h*4)), stride:h*2, mesh }
+    }
+    #[inline]
+    fn len(&self)->usize {
+        self.paged.map_or(self.cells.len(), |(_,len)|len)
+    }
+    #[inline]
+    fn flag(&self, i:usize)->u8 {
+        if let Some((routes,_))=self.paged {
+            routes.flag(self.cells,i/self.stride,i%self.stride,self.mesh)
+        } else {
+            self.cells[i]
+        }
+    }
     fn index(&self, [x, z]: Point) -> Option<usize> {
-        if !(x >= 0. && z >= 0. && x * 2. < (self.cells.len() / self.stride) as f32 && z * 2. < self.stride as f32) {
+        if !(x >= 0. && z >= 0. && x * 2. < (self.len() / self.stride) as f32 && z * 2. < self.stride as f32) {
             return None;
         }
         Some((x * 2.) as usize * self.stride + (z * 2.) as usize)
@@ -113,12 +129,12 @@ impl<'a> Grid<'a> {
         [(i / self.stride) as f32 * 0.5 + 0.25, (i % self.stride) as f32 * 0.5 + 0.25]
     }
     fn open(&self, i: usize) -> bool {
-        self.cells[i] & (1 << self.mesh as u8) != 0
+        self.flag(i) & (1 << self.mesh as u8) != 0
     }
 
     fn edge(&self, i: usize, j: usize) -> bool {
         let z = i.abs_diff(j) == 1;
-        self.open(j) && self.cells[i.min(j)] & (4 << z as u8) != 0 && (!self.mesh || self.cells[i] & (16 << (2 * z as u8 + (j < i) as u8)) != 0)
+        self.open(j) && self.flag(i.min(j)) & (4 << z as u8) != 0 && (!self.mesh || self.flag(i) & (16 << (2 * z as u8 + (j < i) as u8)) != 0)
     }
     fn diagonal(&self, i: usize, x: usize, z: usize, j: usize) -> bool {
         self.edge(i, x) && self.edge(i, z) && self.edge(x, j) && self.edge(z, j)
@@ -126,7 +142,7 @@ impl<'a> Grid<'a> {
 
     // 经典版点击落点修正只考虑从角色实际位置可到达的区域。对角移动也要求两条正交边可通。
     pub fn reachable(&self, a: Point) -> Vec<bool> {
-        let mut seen = vec![false; self.cells.len()];
+        let mut seen = vec![false; self.len()];
         let Some(start) = self.index(a).filter(|&i| self.open(i)) else { return seen };
         let mut queue = vec![start];
         seen[start] = true;
@@ -215,7 +231,7 @@ impl<'a> Grid<'a> {
         if !self.open(start) || !b.iter().all(|v| v.is_finite()) {
             return None;
         }
-        for (v, n) in b.iter_mut().zip([self.cells.len() / self.stride, self.stride]) {
+        for (v, n) in b.iter_mut().zip([self.len() / self.stride, self.stride]) {
             if *v < 0. {
                 *v = 0.;
             } else if *v >= n as f32 * 0.5 {
@@ -281,7 +297,7 @@ impl<'a> Grid<'a> {
     }
 
     fn search(&self, a: Point, b: Point, start: usize, goal: usize, range: f32, corner_clearance: f64, search: &mut Search) -> Vec<Point> {
-        search.pages.resize_with(self.cells.len().div_ceil(PAGE), || None);
+        search.pages.resize_with(self.len().div_ceil(PAGE), || None);
         let stride = self.stride as isize;
         let offsets = [-stride - 1, -stride, -stride + 1, -1, 1, stride - 1, stride, stride + 1];
         let h = |i: usize| {
@@ -321,7 +337,7 @@ impl<'a> Grid<'a> {
             let first = if col == 0 { 0 } else { -1 };
             let last = if col + 1 == self.stride { 0 } else { 1 };
             for dx in [-stride, 0, stride] {
-                let Some(x) = i.checked_add_signed(dx).filter(|&x| x < self.cells.len()) else { continue };
+                let Some(x) = i.checked_add_signed(dx).filter(|&x| x < self.len()) else { continue };
                 for dz in first..=last {
                     if dx == 0 && dz == 0 {
                         continue;
@@ -356,7 +372,7 @@ mod tests {
         for j in 0..5 {
             mask[4 * 6 + j] = 0;
         }
-        let g = Grid { cells: &mask, stride: 6, mesh: false };
+        let g = Grid { paged: None, cells: &mask, stride: 6, mesh: false };
         let a = [0.75, 0.75];
         let b = [4.75, 0.75];
         assert!(!g.clear(a, b));
@@ -377,7 +393,7 @@ mod tests {
         let stride = 466;
         let mut mask = vec![255; 198 * stride];
         mask[189 * stride + 465] = 0;
-        let g = Grid { cells: &mask, stride, mesh: false };
+        let g = Grid { paged: None, cells: &mask, stride, mesh: false };
         let a = [98.25, 232.25];
         let b = [91.5, 232.7];
         let half = [94.875, 232.475];
@@ -404,7 +420,7 @@ mod tests {
         let mut mask = [255; 12];
         mask[0] &= !16;
         mask[1] &= !8;
-        let g = Grid { cells: &mask, stride: 4, mesh: true };
+        let g = Grid { paged: None, cells: &mask, stride: 4, mesh: true };
         assert!(!g.clear([0., 0.], [0.5, 0.]));
         assert!(g.clear([0.5, 0.], [0., 0.]));
         let player = Grid { mesh: false, ..g };
@@ -448,7 +464,7 @@ mod tests {
         cells[3] = 255;
         cells[4] = 255;
         for mesh in [false, true] {
-            let grid = Grid { cells: &cells, stride: 4, mesh };
+            let grid = Grid { paged: None, cells: &cells, stride: 4, mesh };
             for (a, b) in [(grid.center(3), grid.center(4)), (grid.center(4), grid.center(3))] {
                 assert!(grid.route(a, b, 0.).is_empty());
             }
@@ -459,7 +475,7 @@ mod tests {
     fn interaction_range_excludes_exact_boundary() {
         let mut cells = [255; 6 * 2];
         cells[8..].fill(0);
-        let grid = Grid { cells: &cells, stride: 2, mesh: false };
+        let grid = Grid { paged: None, cells: &cells, stride: 2, mesh: false };
         let (from, to) = (grid.center(0), grid.center(8));
         assert!(grid.route(from, to, 0.5).is_empty());
         assert_eq!(grid.route(from, to, 0.5f32.next_up()), [grid.center(6)]);

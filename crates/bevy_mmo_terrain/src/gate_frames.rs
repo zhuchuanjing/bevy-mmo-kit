@@ -103,7 +103,7 @@ struct Overlap {
 struct GridFrame(#[serde(deserialize_with = "flags")] Vec<u8>);
 
 impl Overlap {
-    fn validate(&mut self, gates: &[Gate], grid: &[u8], cells: &mut HashSet<usize>) -> bool {
+    fn validate(&mut self, gates: &[Gate], grid: &Blocking, cells: &mut HashSet<usize>) -> bool {
         if self.tracks.len() < 2
             || self.tracks.len() != self.axes.len()
             || self.tracks.windows(2).any(|pair| pair[0] >= pair[1])
@@ -135,7 +135,7 @@ impl Overlap {
         length == self.states.len()
     }
 
-    fn apply(&mut self, gates: &[Gate], grid: &mut [u8], geometry: &[u8], size: [usize; 2]) -> io::Result<bool> {
+    fn apply(&mut self, gates: &[Gate], grid: &mut Blocking, geometry: &[u8], size: [usize; 2]) -> io::Result<bool> {
         let mut index = 0;
         for ((&track, axis), &width) in self.tracks.iter().zip(&self.axes).zip(&self.widths) {
             let gate = &gates[track];
@@ -158,16 +158,17 @@ impl Overlap {
     }
 }
 
-fn valid_cells(cells: &[usize], base: &[u8], grid: &[u8], used: &mut HashSet<usize>) -> bool {
+fn valid_cells(cells: &[usize], base: &[u8], grid: &Blocking, used: &mut HashSet<usize>) -> bool {
     cells.len() == base.len()
-        && cells.iter().zip(base).all(|(&i, b)| used.insert(i) && grid.get(i) == Some(b))
+        && cells.iter().zip(base).all(|(&i, b)| used.insert(i) && grid.gate_offset(i).is_some_and(|pos| grid.raw[pos] == *b))
 }
 
-fn write_flags(cells: &[usize], flags: &[u8], grid: &mut [u8]) -> bool {
+fn write_flags(cells: &[usize], flags: &[u8], grid: &mut Blocking) -> bool {
     let mut changed = false;
     for (&i, &byte) in cells.iter().zip(flags) {
-        changed |= grid[i] != byte;
-        grid[i] = byte;
+        let pos = grid.gate_offset(i).expect("机关格已在装入时校验");
+        changed |= grid.raw[pos] != byte;
+        grid.raw[pos] = byte;
     }
     changed
 }
@@ -255,7 +256,7 @@ impl Gates {
             if g.index != i
                 || std::iter::once(&g.object).chain(&g.extra_objects).any(|&object| !objects.insert(object))
                 || (g.cells.is_empty() && g.extra_objects.is_empty() && !doc.overlaps.iter().any(|group| group.tracks.contains(&i)))
-                || !valid_cells(&g.cells, &g.base, &blocking.raw[8..], &mut used)
+                || !valid_cells(&g.cells, &g.base, blocking, &mut used)
                 || g.open.len() < 2
                 || g.close.len() < 2
             {
@@ -283,7 +284,7 @@ impl Gates {
             g.set(0, true);
         }
         for overlap in &mut doc.overlaps {
-            if !overlap.validate(&doc.gates, &blocking.raw[8..], &mut used) {
+            if !overlap.validate(&doc.gates, blocking, &mut used) {
                 return Err(io::Error::other(format!("组合机关 {:?} 的通行格或状态表无效", overlap.tracks)));
             }
             for &[walls, support] in &overlap.geometry {
@@ -360,7 +361,7 @@ impl Gates {
         for g in &mut self.gates {
             if g.applied != Some((g.opening, g.tick, g.enabled)) {
                 let f = g.collision(g.opening, g.tick, g.enabled);
-                changed |= write_flags(&g.cells, &f.flags, &mut grid.raw[8..]);
+                changed |= write_flags(&g.cells, &f.flags, grid);
                 let previous = g.applied.map(|(open, i, on)| g.collision(open, i, on));
                 if previous.is_none_or(|p| p.walls != f.walls || p.support != f.support) {
                     changed = true;
@@ -375,7 +376,7 @@ impl Gates {
             models.add_layer(&g.layer)?;
         }
         for overlap in &mut self.overlaps {
-            changed |= overlap.apply(&self.gates, &mut grid.raw[8..], &self.geometry, [width * 2, height * 2])?;
+            changed |= overlap.apply(&self.gates, grid, &self.geometry, [width * 2, height * 2])?;
             if !overlap.geometry.is_empty() {
                 models.add_layer(&overlap.layer)?;
             }

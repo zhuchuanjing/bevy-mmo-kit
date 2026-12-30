@@ -1,5 +1,8 @@
 //! 主相机驱动的网格、投影和远处角色姿态分档。镜面反射沿用主视图网格。
 mod geometry;
+mod reduce;
+mod instances;
+pub use instances::TopologyInstances;
 mod residency;
 
 use crate::{
@@ -29,7 +32,7 @@ use std::{
 /// 世界使用第 0 层，水面与试装沿用各自图层，投影专用网格只给太阳看。
 const SHADOW_LAYER: usize = 31;
 // 两个 WebGL2 入口使用同一套紧凑网格档位，其他后端沿用原有画质配置。
-const COMPACT_GEOMETRY: bool = cfg!(all(target_arch = "wasm32", feature = "webgl-web"));
+pub const COMPACT_GEOMETRY: bool = cfg!(all(target_arch = "wasm32", feature = "webgl-web"));
 pub struct LodPlugin;
 
 /// 角色的刚性分件也按角色档位切换，蒙皮分件可直接通过骨架识别。
@@ -54,7 +57,9 @@ pub fn tag_actor(cmd: &mut Commands, root: Entity, id: u64) {
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<crate::scenery::pages::Streaming>()
+        instances::install(app);
+        app.init_resource::<residency::LastViews>()
+            .init_resource::<crate::scenery::pages::Streaming>()
             .add_systems(PostUpdate, residency::update.before(prepare).before(TransformSystems::Propagate)
             .before(AssetEventSystems));
         #[cfg(not(target_arch = "wasm32"))]
@@ -219,6 +224,9 @@ enum DetailSource {
 fn prepare(
     mut commands: Commands,
     compact: Option<Res<CompactVegetation>>,
+    resident: Option<Res<residency::LastViews>>,
+    chunks: Query<&crate::scene::LandscapeChunk>,
+    actor_lods: Query<&crate::skin::ActorLod>,
     meshes: Res<Assets<Mesh>>,
     mut shared: Local<HashMap<(Kind, AssetId<Mesh>), Weak<Levels>>>,
     parents: Query<&ChildOf>,
@@ -247,7 +255,8 @@ fn prepare(
             continue;
         }
         let kind = if landscape {
-            if ground.is_some() || extended.is_some() || layered.is_some() {
+            if ground.is_some() || extended.is_some() || layered.is_some()
+                || chunks.get(id).is_ok_and(|c| c.is_baked_terrain()) {
                 Kind::Ground
             } else if grass.is_some() {
                 // 公告板由草丛材质绘制，但不能参与草簇抽稀。
@@ -273,18 +282,31 @@ fn prepare(
         } else {
             let Some(original) = meshes.get(mesh.id()) else { continue };
             let index = jobs.len();
-            jobs.push((&mesh.0, kind, original));
+            jobs.push((&mesh.0, kind, original, chunks.get(id).ok(), actor_lods.get(id).ok()));
             mesh_jobs.insert(key, index);
             DetailSource::Build(index)
         };
         pending.push((id, skin, dynamic_bounds, unlit, source));
     }
-    let results = geometry::map_jobs(&jobs, |&(_, kind, original)| {
+    let results = geometry::map_jobs(&jobs, |&(_, kind, original, chunk, actor_lod)| {
         let bounds = original.get_aabb()?;
-        let levels = geometry::levels(original, kind, 2. * bounds.half_extents.max_element());
+        let baked = chunk.and_then(|chunk| {
+            let pages = &resident.as_ref().expect("分区缺少驻留管理器").pages;
+            chunk.baked_levels(original, pages, kind == Kind::CompactCrown)
+                .unwrap_or_else(|e| panic!("静态网格 LOD1 错误 {e}"))
+        });
+        let baked = baked.or_else(|| actor_lod.map(|lod| {
+            lod.indices(original.count_vertices(), original.indices().map_or(0, |i|i.len()))
+                .unwrap_or_else(|e| panic!("角色网格分档错误 {e}"))
+        }));
+        let levels = if let Some(ids) = baked {
+            ids.map(|ids| geometry::indexed(original, ids))
+        } else {
+            geometry::levels(original, kind, 2. * bounds.half_extents.max_element())
+        };
         levels.iter().any(Option::is_some).then_some((bounds, levels))
     });
-    let built: Vec<_> = jobs.into_iter().zip(results).map(|((mesh, kind, _), result)| {
+    let built: Vec<_> = jobs.into_iter().zip(results).map(|((mesh, kind, _, _, _), result)| {
         result.map(|(bounds, [mid, far])| {
             let medium = mid.as_ref().map_or_else(|| mesh.clone(), |_| meshes.reserve_handle());
             let distant = far.as_ref().map_or_else(|| medium.clone(), |_| meshes.reserve_handle());

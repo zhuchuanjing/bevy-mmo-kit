@@ -7,7 +7,7 @@ import numpy as np
 from .scenery_bin import HEADER_SIZE, STRIDE_FLOAT, STRIDE_QUANTIZED, FLAG_INDEX16, V2_VERTEX_SIZE, V2_HEADER_SIZE
 
 
-def build(batches, data, *, compact=True):
+def build(batches, data, *, compact=True, lod=None):
     """返回主索引和按内容寻址的分块。原批次次序、材质、三角形和机关编号不变。"""
     faces, templates, transforms = {}, {}, {}
     records = []
@@ -47,6 +47,8 @@ def build(batches, data, *, compact=True):
             p = xyz.view("<f4")
         if not np.isfinite(p).all():
             raise ValueError(f"地物 {i} 坐标非有限值")
+        if lod is not None:
+            lod.model(i, p, ids)
         lo, hi = p.min(axis=0), p.max(axis=0)
         cell = (int((lo[0]+hi[0])//128), int((lo[2]+hi[2])//128))
         face = faces.setdefault(ids.tobytes(), len(faces))
@@ -75,8 +77,8 @@ def build(batches, data, *, compact=True):
         page = current[cell]
         template[:] = [page, len(chunks[page])]
         chunks[page].extend(attrs)
+    footer, pages = lod.finish(records, chunks) if lod is not None else (b"", {})
     core = bytearray(struct.pack("<4sIII", b"MSP1", len(records), len(chunks), len(faces)))
-    pages = {}
     for chunk in chunks:
         digest = sha256(chunk)
         core.extend(struct.pack("<32sI", digest.digest(), len(chunk)))
@@ -93,4 +95,5 @@ def build(batches, data, *, compact=True):
             core.extend(struct.pack("<5I", n, face, *template, group[0] if group and group[1]>1 else 0))
             core.extend(head)
             core.extend(xyz)
+    core.extend(footer)
     return bytes(core), pages
