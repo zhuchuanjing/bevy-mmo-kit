@@ -20,7 +20,7 @@ sealed partial class GameSocket {
     /// 只标识握手来源，应用身份仍须由游戏服独立验证。
     public readonly bool IsApplicationOrigin;
 
-    GameSocket(WebSocket socket, string sessionCookie, bool isApplicationOrigin) {
+    GameSocket(WebSocket socket, string sessionCookie, bool isApplicationOrigin = false) {
         this.socket = socket;
         SessionCookie = sessionCookie;
         IsApplicationOrigin = isApplicationOrigin;
