@@ -9,6 +9,16 @@ use super::{conv::is_layered_target, lock, Command as C, PrivateCapabilities};
 
 const DEBUG_ID: u32 = 0;
 
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct VertexOps: u8 {
+        const BIND = 1;
+        const ENABLE = 2;
+        const POINTER = 4;
+        const DIVISOR = 8;
+    }
+}
+
 fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
     core::str::from_utf8(&data[range.start as usize..range.end as usize]).unwrap()
 }
@@ -195,6 +205,7 @@ impl super::Queue {
         command: &C,
         #[cfg_attr(target_arch = "wasm32", allow(unused))] data_bytes: &[u8],
         queries: &[glow::Query],
+        #[cfg(webgl)] vertex: VertexOps,
     ) {
         match *command {
             C::Draw {
@@ -1352,8 +1363,14 @@ impl super::Queue {
                 ref buffer_desc,
                 attribute_desc: ref vat,
             } => {
-                unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, buffer) };
-                unsafe { gl.enable_vertex_attrib_array(vat.location) };
+                #[cfg(not(webgl))]
+                let vertex = VertexOps::all();
+                if vertex.contains(VertexOps::BIND) {
+                    unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, buffer) };
+                }
+                if vertex.contains(VertexOps::ENABLE) {
+                    unsafe { gl.enable_vertex_attrib_array(vat.location) };
+                }
 
                 if buffer.is_none() {
                     match vat.format_desc.attrib_kind {
@@ -1379,7 +1396,7 @@ impl super::Queue {
                     //Note: there is apparently a bug on AMD 3500U:
                     // this call is ignored if the current array is disabled.
                     unsafe { gl.vertex_attrib_binding(vat.location, vat.buffer_index) };
-                } else {
+                } else if vertex.contains(VertexOps::POINTER) {
                     match vat.format_desc.attrib_kind {
                         super::VertexAttribKind::Float => unsafe {
                             gl.vertex_attrib_pointer_f32(
@@ -1401,6 +1418,8 @@ impl super::Queue {
                             )
                         },
                     }
+                }
+                if buffer.is_some() && vertex.contains(VertexOps::DIVISOR) {
                     unsafe { gl.vertex_attrib_divisor(vat.location, buffer_desc.step as u32) };
                 }
             }
@@ -1934,15 +1953,32 @@ impl crate::Queue for super::Queue {
             let mut replay = super::webgl_replay::Bindings::default();
             for command in cmd_buf.commands.iter() {
                 #[cfg(webgl)]
+                let mut vertex = VertexOps::all();
+                #[cfg(webgl)]
                 match replay.visit(command) {
                     super::webgl_replay::Action::Skip => continue,
                     super::webgl_replay::Action::Boundary => unsafe { replay.finish(gl) },
+                    super::webgl_replay::Action::Vertex(ops) => vertex = ops,
+                    super::webgl_replay::Action::DisableThenDraw(mask) => unsafe {
+                        super::webgl_replay::disable(gl, mask)
+                    },
                     super::webgl_replay::Action::Emit => {}
                 }
-                unsafe { self.process(gl, command, &cmd_buf.data_bytes, &cmd_buf.queries) };
+                unsafe {
+                    self.process(
+                        gl,
+                        command,
+                        &cmd_buf.data_bytes,
+                        &cmd_buf.queries,
+                        #[cfg(webgl)]
+                        vertex,
+                    )
+                };
             }
             #[cfg(webgl)]
-            unsafe { replay.finish(gl) };
+            unsafe {
+                replay.finish(gl)
+            };
 
             if cmd_buf.label.is_some()
                 && self
