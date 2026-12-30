@@ -18,6 +18,19 @@ pub struct Grass {
 }
 
 impl Grass {
+    /// 分块文件仅含空间索引。清单按原始草簇总长度核对，分区再逐项检查片段。
+    pub fn validate_data(&self, data: &[u8]) -> Result<(), String> {
+        if data.starts_with(b"\xff\xff\xff\xffGSP1") {
+            if data.len() < 16 || (data.len()-16) % 68 != 0 || (data.len()-16) / 68 != self.batches.len()
+                || u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize != self.batches.len() {
+                return Err(format!("grass.bin 分区索引 {} 字节，清单 {} 批", data.len(), self.batches.len()));
+            }
+            self.validate(u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize)
+        } else {
+            self.validate(data.len())
+        }
+    }
+
     pub fn validate(&self, bytes: usize) -> Result<(), String> {
         if !self.wind.iter().all(|v| v.is_finite()) || self.distance.is_some_and(|v| !v.is_finite() || v < 0.) {
             return Err(format!("grass.json 风参数 {:?} 或可见距离 {:?} 无效", self.wind, self.distance));

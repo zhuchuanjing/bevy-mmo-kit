@@ -16,8 +16,8 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Page {
-    digest: [u8; 32],
-    len: usize,
+    pub(crate) digest: [u8; 32],
+    pub(crate) len: usize,
 }
 impl Page {
     pub fn file(&self) -> String {
