@@ -50,13 +50,13 @@ struct GrassVertexOutput {
 
 @if(PREPASS_PIPELINE)
 @group(0) @binding(1) var<uniform> prepass_time: Globals;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: vec4<f32>;
-
+// 顶点阶段只读取 Grass 的固定前缀，后续可选的天气字段由片元阶段读取。
 struct GrassMotion {
+    params: vec4<f32>,
     ground: vec4<f32>,
     contacts: array<vec4<f32>, 37>,
 }
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<uniform> motion: GrassMotion;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> motion: GrassMotion;
 
 // 每个角色的足迹用短胶囊覆盖。先剔除远端，再沿扫过的线段求离根部最近的位置。
 // 沿尾迹衰减，压低草尖，离开后按宿主提供的弹性尾端回起。
@@ -93,7 +93,7 @@ fn sway(root:vec2<f32>,gain:f32,phase:f32,time:f32)->vec3<f32>{
 @if(TREE_CROWN)
     let t=time*1.4;
 @else
-    let t=time*params.w*14.;
+    let t=time*motion.params.w*14.;
     if gain==0. { return vec3<f32>(0.); }
     let gust=sin(time*1.4-dot(root,vec2<f32>(0.36,0.27)));
     let flutter=sin(phase+2.63*t);
@@ -219,7 +219,7 @@ fn vertex(input:Vertex)->GrassVertexOutput{
     out.color=vec4<f32>(v.color.rgb,1.);
 }
     let lift=1.-v.uv.y;
-    gain=lift*lift*params.y*params.z*1.52;
+    gain=lift*lift*motion.params.y*motion.params.z*1.52;
 }
 @if(PREPASS_PIPELINE)
     let time=prepass_time.time;

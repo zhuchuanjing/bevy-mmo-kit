@@ -127,15 +127,19 @@ pub(super) fn update(
     let keys = || views().map(|(_, t, p, _)| (*t, p.get_clip_from_view()));
     let focus = targets.single().ok().map(|t| t.translation.xz());
     let same_focus = if last.entering { last.focus == focus } else { last.focus.is_some() == focus.is_some() };
-    if !dropped && same_focus && added.is_empty() && !last.prefetch_next
-        && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
+    let same_view = !dropped && same_focus && !last.prefetch_next
+        && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows());
+    // Added 是逐实体过滤。跑图时已经要重算可见块，无需额外扫描所有分区。
+    let first_view = last.cameras.is_empty() || dropped;
+    let new_chunks = (same_view || first_view) && !added.is_empty();
+    if same_view && !new_chunks {
         if !last.waiting.is_empty() {
             assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
             last.report(&mut status);
         }
         return;
     }
-    if !added.is_empty() && (last.cameras.is_empty() || dropped) {
+    if first_view && new_chunks {
         last.entering = true;
     }
     last.focus = focus;
@@ -214,12 +218,15 @@ pub(super) fn update(
     }
     restore.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     last.waiting.extend(restore.into_iter().map(|(_, id)| id));
-    assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
+    if !last.waiting.is_empty() {
+        assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
+    }
     last.report(&mut status);
 }
 
 // 每帧每个缺失的块只查询一次，异步返回后即使相机静止也要继续装配。
-fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut LastViews,
+// 保留 ResMut 到实际新增网格时再解引用，纯网络等待和实例复用不标记网格资源已改变。
+fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, state: &mut LastViews,
     loader: Option<&PageLoader>, get: impl Fn(Entity) -> &'a LandscapeChunk) {
     state.requests.retain(|page, task| {
         let Some(result) = block_on(poll_once(task)) else { return true };
@@ -390,6 +397,29 @@ mod tests {
     }
 
     #[test]
+    fn moving_inside_resident_tiles_keeps_mesh_change_tick() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<LastViews>()
+            .init_resource::<Streaming>().add_systems(PostUpdate, update);
+        let world = app.world_mut();
+        let camera = world.spawn((Camera3d::default(), Transform::from_xyz(8., 5., 8.))).id();
+        let tile = LandscapeChunk::terrain(vec![0.; 1089].into(), [33, 33], Vec2::ZERO, Vec2::splat(32.)).next().unwrap();
+        let id = world.spawn(tile).id();
+        let tick = |app: &App| app.world().resource_ref::<Assets<Mesh>>().last_changed();
+        let before = tick(&app);
+        app.update();
+        let loaded = tick(&app);
+        assert_ne!(loaded, before);
+        let mesh = app.world().get::<Mesh3d>(id).unwrap().id();
+        for x in [9., 10., 12.] {
+            app.world_mut().get_mut::<Transform>(camera).unwrap().translation.x = x;
+            app.update();
+            assert_eq!(app.world().get::<Mesh3d>(id).unwrap().id(), mesh);
+            assert_eq!(tick(&app), loaded);
+        }
+    }
+
+    #[test]
     fn delayed_page_is_shared_and_stale_work_does_not_revive_a_scene() {
         use crate::scenery::pages::Reader;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -452,8 +482,10 @@ mod tests {
         app.update();
         assert_eq!(READS.load(Ordering::Relaxed),0);
         app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = 10.;
+        let before = app.world().resource_ref::<Assets<Mesh>>().last_changed();
         app.update();
         assert_eq!(app.world().resource::<Streaming>().pending,2);
+        assert_eq!(app.world().resource_ref::<Assets<Mesh>>().last_changed(), before);
         for _ in 0..200 {
             app.update();
             if app.world().resource::<Streaming>().pending == 0 { break; }

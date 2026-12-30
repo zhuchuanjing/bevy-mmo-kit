@@ -14,7 +14,7 @@ use crate::{
     view::MainCamera,
 };
 use bevy::{
-    asset::AssetEventSystems,
+    asset::{AsAssetId, AssetEventSystems},
     camera::{
         primitives::{Aabb, MeshAabb},
         visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, RenderLayers, ViewVisibility, VisibilityRange, VisibilitySystems},
@@ -66,7 +66,8 @@ impl Plugin for LodPlugin {
         }
         app.init_resource::<LodView>()
             .add_systems(PreUpdate, read_view)
-            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain().in_set(VisibilitySystems::CalculateBounds))
+            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain().in_set(VisibilitySystems::CalculateBounds)
+                .after(AssetEventSystems))
             .add_systems(PostUpdate, (sun, prepare, switch).chain().before(TransformSystems::Propagate).before(AssetEventSystems)
                 .run_if(any_with_component::<MainCamera>));
     }
@@ -192,6 +193,12 @@ struct Detail {
     proxy: Option<Entity>,
     casts: bool,
     static_view: u64,
+}
+
+// 角色边界总是由原网格计算。当前 Mesh3d 可能已经切换到另一档。
+impl AsAssetId for Detail {
+    type Asset = Mesh;
+    fn as_asset_id(&self) -> AssetId<Mesh> { self.levels.mesh[0].id() }
 }
 
 #[derive(Default)]
@@ -504,12 +511,14 @@ fn update_actor_bounds(
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     joints: Query<&GlobalTransform>,
     changed_joints: Query<(), Changed<GlobalTransform>>,
-    mut actors: Query<(&Detail, Ref<LodActorBounds>, Ref<SkinnedMesh>, Ref<GlobalTransform>, &mut Aabb)>,
+    changed_assets: Query<(), Or<(AssetChanged<Detail>, AssetChanged<SkinnedMesh>)>>,
+    mut actors: Query<(Entity, &Detail, Ref<LodActorBounds>, Ref<SkinnedMesh>, Ref<GlobalTransform>, &mut Aabb)>,
 ) {
     let assets_changed = meshes.is_changed() || inverse_bindposes.is_changed();
-    actors.par_iter_mut().for_each(|(detail, marker, skin, transform, mut bounds)| {
-        // 无新姿态、移动或蒙皮数据时，原来的精确边界仍然成立。
-        if !assets_changed && !marker.is_added() && !skin.is_changed() && !transform.is_changed()
+    actors.par_iter_mut().for_each(|(id, detail, marker, skin, transform, mut bounds)| {
+        // 地形流入、其他角色切档不影响此角色的原网格和绑定姿态。
+        if !marker.is_added() && !skin.is_changed() && !transform.is_changed()
+            && !(assets_changed && changed_assets.contains(id))
             && !skin.joints.iter().any(|joint| changed_joints.contains(*joint)) {
             return;
         }
@@ -758,19 +767,23 @@ mod tests {
     fn actor_and_shadow_share_animated_bounds_after_mesh_upload() {
         use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
         let mut app = App::new();
-        app.init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain());
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>()
+            .add_systems(PostUpdate, (update_actor_bounds, copy_actor_bounds).chain().after(AssetEventSystems));
         let world = app.world_mut();
-        let original = world.resource_mut::<Assets<Mesh>>().add(
+        let source = |width: f32| {
             Mesh::new(PrimitiveTopology::TriangleList, default())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.], [width, 0., 0.], [0., 1., 0.]])
                 .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]))
                 .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1., 0., 0., 0.]; 3])
-                .with_generated_skinned_mesh_bounds().unwrap(),
-        );
+                .with_generated_skinned_mesh_bounds().unwrap()
+        };
+        let original = world.resource_mut::<Assets<Mesh>>().add(source(1.));
+        let original_id = original.id();
         let gpu_mesh = world.resource::<Assets<Mesh>>().reserve_handle();
         let poses = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>().add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        let poses_id = poses.id();
         let joint = world.spawn(GlobalTransform::from_translation(Vec3::X * 4.)).id();
         let skin = SkinnedMesh { inverse_bindposes: poses, joints: vec![joint] };
         let levels = Arc::new(Levels { kind: Kind::Actor, mesh: [original, gpu_mesh.clone(), gpu_mesh.clone()], pending: Mutex::default(), center: Vec3::ZERO, half: Vec3::ONE });
@@ -797,6 +810,24 @@ mod tests {
             let bounds = app.world().get::<Aabb>(entity).unwrap();
             assert_eq!(bounds.center.x, 7.5);
             assert_eq!(bounds.half_extents.x, 0.5);
+        }
+        // 标记缓存值，确保新增无关的地块和骨架不会触发重算，即使当前用了远档。
+        app.world_mut().get_mut::<Aabb>(actor).unwrap().center.x = 100.;
+        let _tile = app.world_mut().resource_mut::<Assets<Mesh>>().add(source(5.));
+        let _other = app.world_mut().resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
+        app.update();
+        assert_eq!(app.world().get::<Aabb>(actor).unwrap().center.x, 100.);
+        app.world_mut().resource_mut::<Assets<Mesh>>().insert(original_id, source(4.)).unwrap();
+        app.update();
+        for entity in [actor, shadow] {
+            assert_eq!(app.world().get::<Aabb>(entity).unwrap().center.x, 9.);
+        }
+        app.world_mut().resource_mut::<Assets<SkinnedMeshInverseBindposes>>().insert(poses_id,
+            SkinnedMeshInverseBindposes::from(vec![Mat4::from_translation(Vec3::X)])).unwrap();
+        app.update();
+        for entity in [actor, shadow] {
+            assert_eq!(app.world().get::<Aabb>(entity).unwrap().center.x, 10.);
         }
     }
 

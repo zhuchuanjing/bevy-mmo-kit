@@ -6,11 +6,8 @@ import bevy_pbr::render::pbr_functions::calculate_contact_shadow;
 import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lights,globals},shadows::fetch_directional_shadow};
 @if(SCENERY_SNOW) import bevy_mmo_environment::shaders::ground_weather::scenery_snow;
 @if(WEATHER_ROOF) import bevy_mmo_environment::shaders::ground_weather::{sheltered,room_light};
-@if(WEATHER_ROOF) {
-    struct RoofParams { snow: vec4<f32>, grid: vec4<f32> }
-    @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> cover: RoofParams;
-    @group(constants::MATERIAL_BIND_GROUP) @binding(14) var roof: texture_2d<f32>;
-}
+@if(WEATHER_ROOF)
+@group(constants::MATERIAL_BIND_GROUP) @binding(14) var roof: texture_2d<f32>;
 @if(SCENERY_SNOW) {
     @group(constants::MATERIAL_BIND_GROUP) @binding(12) var snow_mask: texture_2d<f32>;
     @group(constants::MATERIAL_BIND_GROUP) @binding(13) var snow_sampler: sampler;
@@ -19,9 +16,15 @@ import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lig
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var repeat_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var detail: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var detail_sampler: sampler;
-@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: vec4<f32>;
-@if(!VERTEX_UVS_B)
-@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<uniform> tint: vec4<f32>;
+// Surface 的第二个向量为染色，Grass 的对应位置为地面范围，后接 37 个形变向量。
+struct SurfaceUniforms {
+    params: vec4<f32>,
+    tint_or_ground: vec4<f32>,
+    @if(FOLIAGE) contacts: array<vec4<f32>, 37>,
+    @if(WEATHER_ROOF) snow: vec4<f32>,
+    @if(WEATHER_ROOF) grid: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> cover: SurfaceUniforms;
 @if(GRASS_COVERAGE || SURFACE_COVERAGE)
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var coverage: texture_2d<f32>;
 @if(MICRO_SURFACE) {
@@ -31,6 +34,9 @@ import bevy_pbr::render::{forward_io::VertexOutput,mesh_view_bindings::{view,lig
 
 @fragment
 fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
+    let params=cover.params;
+@if(!VERTEX_UVS_B)
+    let tint=cover.tint_or_ground;
     var uv=mesh.uv;
     var alpha=1.;
 @if(VERTEX_UVS_B) {

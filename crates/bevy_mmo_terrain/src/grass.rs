@@ -15,30 +15,50 @@ pub struct Grass {
     #[texture(2)]
     #[sampler(3)]
     light: Handle<Image>,
+    // 绑定 4 按字段顺序上传。风动和接触形变读取前 39 个 vec4，天气数据接在其后。
     #[uniform(4)]
     params: Vec4,
-    #[uniform(5)]
+    #[uniform(4)]
     ground: Vec4,
-    // 与地面参数共用绑定，给 WebGL2 的片元管线保留 12 个 UBO 的预算。
-    #[uniform(5)]
+    #[uniform(4)]
     contacts: [Vec4; 37],
     #[texture(8)]
     coverage: Option<Handle<Image>>,
     exact_coverage: bool,
     billboard: bool,
     #[cfg(feature = "ground-weather")]
-    #[uniform(11)]
+    #[uniform(4)]
     pub(crate) snow: Vec4,
     #[cfg(feature = "ground-weather")]
     #[texture(12)]
     #[sampler(13)]
     pub(crate) snow_mask: Option<Handle<Image>>,
     #[cfg(feature = "ground-weather")]
-    #[uniform(11)]
+    #[uniform(4)]
     pub(crate) roof_grid: Vec4,
     #[cfg(feature = "ground-weather")]
     #[texture(14)]
     pub(crate) roof: Option<Handle<Image>>,
+}
+
+#[test]
+fn grass_binding_4_bytes() {
+    // 校验绑定 4 中所有向量的真实偏移，尤其是接触记录之后的天气起点。
+    let contacts = std::array::from_fn(|i| Vec4::splat((i + 1) as f32));
+    let mut buffer = bevy::render::render_resource::encase::UniformBuffer::new(Vec::<u8>::new());
+    buffer.write(&_GrassAsBindGroupUniformStructBindGroup4 {
+        params: &Vec4::X,
+        ground: &Vec4::Y,
+        contacts: &contacts,
+        #[cfg(feature = "ground-weather")]
+        snow: &Vec4::Z,
+        #[cfg(feature = "ground-weather")]
+        roof_grid: &Vec4::W,
+    }).unwrap();
+    let count = if cfg!(feature = "ground-weather") { 41 } else { 39 };
+    let expected: Vec<_> = [Vec4::X, Vec4::Y].into_iter().chain(contacts).chain([Vec4::Z, Vec4::W]).take(count)
+        .flat_map(|row| row.to_array()).flat_map(f32::to_le_bytes).collect();
+    assert_eq!(buffer.into_inner(), expected);
 }
 
 /// 一个局部接触体。坐标使用实际世界中的脚底位置，正向为行进朝向。

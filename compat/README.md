@@ -19,3 +19,11 @@ Applications using Bevy 0.20.1 can pin `compat/crates/wgpu`, `compat/crates/bevy
 ## WebGL2 mesh bindings
 
 The Bevy 0.20.1 `bevy_pbr` patch reuses model and skin bind groups on the CPU preprocessing path when the device has no shader storage buffers. Reuse requires the same instance buffer range, layouts and mesh metadata buffer. The cache tracks both orders of the current and previous skin buffers and releases entries when their slabs disappear. Lightmaps and morph targets are still prepared each frame.
+
+## WebGL2 binding replay
+
+The [wgpu-hal 30.0.2 patch](patches/wgpu-hal-30.0.2-webgl-replay.patch) skips identical WebGL2 texture views, samplers, uniform ranges and vertex attribute declarations before they leave Wasm. Pin `wgpu-hal` alongside `wgpu` at the same Git revision. Native GLES and browser WebGPU retain their upstream execution paths. The vendored sources keep the upstream MIT and Apache 2.0 licenses.
+
+A fresh cache lives inside each locked command buffer replay. Binding a different mip range invalidates the same texture on other units. A skipped binding can change a generic buffer or active texture selection. Replay restores those side effects before operations outside the draw-state allowlist and before returning control. Framebuffer resets, copies, clears, barriers and dispatches discard tracked state. No draw, upload or synchronization is skipped.
+
+Run `cargo test --manifest-path compat/crates/wgpu-hal/Cargo.toml --features gles --lib webgl_replay` for the state tests and check a Wasm consumer with its WebGL2 backend enabled. The patch applies to the unpacked registry package with `git apply`.

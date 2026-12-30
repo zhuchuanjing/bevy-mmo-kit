@@ -7,6 +7,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var diffuse: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var repeat_sampler: sampler;
+// Surface 和 Grass 的同一缓冲区首个 vec4 都是 params，阴影只需要这一段。
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var<uniform> params: vec4<f32>;
 
 @if(TOON_CUTOUT)
