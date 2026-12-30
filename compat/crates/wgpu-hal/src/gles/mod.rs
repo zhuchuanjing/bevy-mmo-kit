@@ -739,11 +739,18 @@ unsafe impl Send for ImmediateDesc {}
 /// sampler (in this layout) that the texture is used with.
 type SamplerBindMap = [Option<u8>; MAX_TEXTURE_SLOTS];
 
+// WebGL 的位置是 JS 对象。管线、编码状态和各条绘制命令共享同一引用，
+// 避免每次绘制都经 wasm-bindgen 克隆和释放句柄。
+#[cfg(webgl)]
+type FirstInstanceLocation = Arc<glow::UniformLocation>;
+#[cfg(not(webgl))]
+type FirstInstanceLocation = glow::UniformLocation;
+
 #[derive(Debug)]
 struct PipelineInner {
     program: glow::Program,
     sampler_map: SamplerBindMap,
-    first_instance_location: Option<glow::UniformLocation>,
+    first_instance_location: Option<FirstInstanceLocation>,
     immediates_descs: ArrayVec<ImmediateDesc, MAX_IMMEDIATES_COMMANDS>,
     clip_distance_count: u32,
 }
@@ -908,7 +915,7 @@ enum Command {
         vertex_count: u32,
         first_instance: u32,
         instance_count: u32,
-        first_instance_location: Option<glow::UniformLocation>,
+        first_instance_location: Option<FirstInstanceLocation>,
     },
     DrawIndexed {
         topology: u32,
@@ -918,20 +925,20 @@ enum Command {
         base_vertex: i32,
         first_instance: u32,
         instance_count: u32,
-        first_instance_location: Option<glow::UniformLocation>,
+        first_instance_location: Option<FirstInstanceLocation>,
     },
     DrawIndirect {
         topology: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
-        first_instance_location: Option<glow::UniformLocation>,
+        first_instance_location: Option<FirstInstanceLocation>,
     },
     DrawIndexedIndirect {
         topology: u32,
         index_type: u32,
         indirect_buf: glow::Buffer,
         indirect_offset: wgt::BufferAddress,
-        first_instance_location: Option<glow::UniformLocation>,
+        first_instance_location: Option<FirstInstanceLocation>,
     },
     Dispatch([u32; 3]),
     DispatchIndirect {
@@ -1100,6 +1107,9 @@ enum Command {
 #[derive(Default)]
 pub struct CommandBuffer {
     label: Option<String>,
+    #[cfg(webgl)]
+    commands: webgl_replay::Commands,
+    #[cfg(not(webgl))]
     commands: Vec<Command>,
     data_bytes: Vec<u8>,
     queries: Vec<glow::Query>,

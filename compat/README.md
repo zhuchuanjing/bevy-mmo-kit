@@ -28,4 +28,6 @@ A fresh cache lives inside each locked command buffer replay. Binding a differen
 
 The WebGL2 queue keeps the selected array buffer separate from the pointers captured by its vertex array. It updates the enable bit, divisor and pointer independently for each location. The pointer key includes the buffer, stride, full byte offset including the emulated first instance, binding index, component count, format and integer conversion mode. A pipeline switch can reuse a location before the next draw. Unused locations are disabled before drawing or leaving the tracked sequence. No cached state survives a command buffer, so external writes, buffer deletion and replacement of the vertex array between submissions cannot reuse stale bindings.
 
+WebGL2 encodes long command lists in 256-command pages. When the queue returns completed command buffers, each encoder recycles up to 1.5 MiB of empty pages from the latest submission. Smaller passes can release unused pages. The pipeline and its draws also share one reference-counted first-instance uniform location.
+
 Run `cargo test --manifest-path compat/crates/wgpu-hal/Cargo.toml --features gles --lib webgl_replay` for the state tests and check a Wasm consumer with its WebGL2 backend enabled. The patch applies to the unpacked registry package with `git apply`.

@@ -598,6 +598,8 @@ impl super::Device {
         } else {
             None
         };
+        #[cfg(webgl)]
+        let first_instance_location = first_instance_location.map(Arc::new);
 
         Ok(Arc::new(super::PipelineInner {
             program,

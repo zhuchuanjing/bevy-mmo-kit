@@ -9,6 +9,20 @@ use super::{conv::is_layered_target, lock, Command as C, PrivateCapabilities};
 
 const DEBUG_ID: u32 = 0;
 
+#[inline]
+fn first_instance_uniform(
+    location: &Option<super::FirstInstanceLocation>,
+) -> Option<&glow::UniformLocation> {
+    #[cfg(webgl)]
+    {
+        location.as_deref()
+    }
+    #[cfg(not(webgl))]
+    {
+        location.as_ref()
+    }
+}
+
 bitflags::bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct VertexOps: u8 {
@@ -233,7 +247,10 @@ impl super::Queue {
                     }
                 } else {
                     unsafe {
-                        gl.uniform_1_u32(first_instance_location.as_ref(), first_instance);
+                        gl.uniform_1_u32(
+                            first_instance_uniform(first_instance_location),
+                            first_instance,
+                        );
                     }
 
                     // Don't use `gl.draw_arrays` for `instance_count == 1`.
@@ -277,7 +294,12 @@ impl super::Queue {
                         )
                     }
                 } else {
-                    unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), first_instance) };
+                    unsafe {
+                        gl.uniform_1_u32(
+                            first_instance_uniform(first_instance_location),
+                            first_instance,
+                        )
+                    };
 
                     if base_vertex == 0 {
                         unsafe {
@@ -313,7 +335,7 @@ impl super::Queue {
                 indirect_offset,
                 ref first_instance_location,
             } => {
-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
+                unsafe { gl.uniform_1_u32(first_instance_uniform(first_instance_location), 0) };
 
                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
                 unsafe { gl.draw_arrays_indirect_offset(topology, indirect_offset as i32) };
@@ -325,7 +347,7 @@ impl super::Queue {
                 indirect_offset,
                 ref first_instance_location,
             } => {
-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
+                unsafe { gl.uniform_1_u32(first_instance_uniform(first_instance_location), 0) };
 
                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
                 unsafe {

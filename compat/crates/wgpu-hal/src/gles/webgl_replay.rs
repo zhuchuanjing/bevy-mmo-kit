@@ -1,7 +1,65 @@
 // WebGL2 replay is synchronous under the queue's context lock. Remember only
 // bindings established by this command buffer, never ambient context state.
 use super::{queue::VertexOps, Command as C, MAX_TEXTURE_SLOTS, MAX_VERTEX_ATTRIBUTES};
+use alloc::vec::Vec;
 use glow::HasContext;
+
+// 小通道按需分配。长命令列表按页追加，避免在 Wasm 里反复搬运已录好的大块命令。
+#[derive(Default)]
+pub(super) struct Commands {
+    full: Vec<Vec<C>>,
+    tail: Vec<C>,
+    spare: Vec<Vec<C>>,
+}
+
+impl Commands {
+    const PAGE: usize = 256;
+    const MAX_SPARES: usize = (1536 * 1024) / (Self::PAGE * size_of::<C>());
+
+    #[inline]
+    pub(super) fn push(&mut self, cmd: C) {
+        if self.tail.len() == self.tail.capacity() && self.tail.len() >= 16 {
+            self.next_page();
+        }
+        self.tail.push(cmd);
+    }
+
+    #[cold]
+    fn next_page(&mut self) {
+        let page = self
+            .spare
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(Self::PAGE));
+        self.full.push(core::mem::replace(&mut self.tail, page));
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &C> {
+        self.full.iter().flatten().chain(&self.tail)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.full.clear();
+        self.tail.clear();
+    }
+
+    // 编码器只保留尚未使用的空页，在途命令始终独占其所在的页。
+    pub(super) fn leave_spares(&mut self, encoder: &mut Self) {
+        encoder.spare = core::mem::take(&mut self.spare);
+    }
+
+    pub(super) fn recycle(&mut self, buffers: impl Iterator<Item = Self>) {
+        // 仅复用这次实际用到的页。下一次提交变小时自动释放多余空间。
+        self.spare.clear();
+        for buffer in buffers {
+            for mut page in buffer.full.into_iter().chain([buffer.tail]) {
+                if self.spare.len() < Self::MAX_SPARES && page.capacity() == Self::PAGE {
+                    page.clear();
+                    self.spare.push(page);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Action {
@@ -204,6 +262,54 @@ impl Bindings {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_pages_keep_order_and_only_reuse_released_buffers() {
+        let mut encoder = Commands::default();
+        let n = 16 + 2 * Commands::PAGE + 1;
+        for i in 0..n {
+            encoder.push(C::ClearDepth(i as f32));
+        }
+        let mut ready = core::mem::take(&mut encoder);
+        ready.leave_spares(&mut encoder);
+        assert_eq!(ready.full.len(), 3);
+        assert_eq!(ready.iter().count(), n);
+        for (i, cmd) in ready.iter().enumerate() {
+            assert!(matches!(cmd, C::ClearDepth(v) if *v == i as f32));
+        }
+        let last = ready.tail.as_ptr();
+        encoder.push(C::ClearDepth(-1.0));
+        assert_ne!(encoder.tail.as_ptr(), last);
+        let tiny = core::mem::take(&mut encoder);
+        encoder.recycle([tiny, ready].into_iter());
+        assert_eq!(encoder.spare.len(), 3);
+        assert!(encoder.spare.iter().all(Vec::is_empty));
+        for _ in 0..17 {
+            encoder.push(C::ClearDepth(0.0));
+        }
+        assert_eq!(encoder.tail.as_ptr(), last);
+        let mut second = core::mem::take(&mut encoder);
+        second.leave_spares(&mut encoder);
+        assert_eq!(encoder.spare.len(), 2);
+        assert!(second.spare.is_empty());
+        second.clear();
+        assert!(second.iter().next().is_none());
+        encoder.recycle(core::iter::empty());
+        assert!(encoder.spare.is_empty());
+    }
+
+    #[test]
+    fn command_pages_bound_idle_storage_without_limiting_draws() {
+        let mut encoder = Commands::default();
+        let n = (Commands::MAX_SPARES + 3) * Commands::PAGE;
+        for _ in 0..n {
+            encoder.push(C::ClearDepth(0.75));
+        }
+        assert_eq!(encoder.iter().count(), n);
+        let ready = core::mem::take(&mut encoder);
+        encoder.recycle(core::iter::once(ready));
+        assert_eq!(encoder.spare.len(), Commands::MAX_SPARES);
+    }
     use crate::gles::{conv, AttributeDesc, Buffer, BufferMapState, MaybeMutex, VertexBufferDesc};
     use alloc::sync::Arc;
     use core::num::NonZeroU32;

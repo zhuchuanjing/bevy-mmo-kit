@@ -34,7 +34,7 @@ pub(super) struct State {
     instance_vbuf_mask: usize,
     dirty_vbuf_mask: usize,
     active_first_instance: u32,
-    first_instance_location: Option<glow::UniformLocation>,
+    first_instance_location: Option<super::FirstInstanceLocation>,
     immediates_descs: ArrayVec<super::ImmediateDesc, { super::MAX_IMMEDIATES_COMMANDS }>,
     // The current state of the immediate data block.
     current_immediates_data: [u32; super::MAX_IMMEDIATES],
@@ -271,10 +271,23 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.cmd_buffer.clear();
     }
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
+        #[cfg(webgl)]
+        {
+            let mut ready = mem::take(&mut self.cmd_buffer);
+            ready.commands.leave_spares(&mut self.cmd_buffer.commands);
+            Ok(ready)
+        }
+        #[cfg(not(webgl))]
         Ok(mem::take(&mut self.cmd_buffer))
     }
-    unsafe fn reset_all<I>(&mut self, _command_buffers: I) {
-        //TODO: could re-use the allocations in all these command buffers
+    unsafe fn reset_all<I>(&mut self, _command_buffers: I)
+    where
+        I: Iterator<Item = super::CommandBuffer>,
+    {
+        #[cfg(webgl)]
+        self.cmd_buffer
+            .commands
+            .recycle(_command_buffers.map(|b| b.commands));
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)

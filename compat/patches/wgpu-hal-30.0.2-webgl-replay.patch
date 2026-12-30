@@ -10,13 +10,140 @@ diff --git a/src/gles/mod.rs b/src/gles/mod.rs
 
  pub use fence::Fence;
 
+@@ -737,11 +739,18 @@
+ /// sampler (in this layout) that the texture is used with.
+ type SamplerBindMap = [Option<u8>; MAX_TEXTURE_SLOTS];
+
++// WebGL 的位置是 JS 对象。管线、编码状态和各条绘制命令共享同一引用，
++// 避免每次绘制都经 wasm-bindgen 克隆和释放句柄。
++#[cfg(webgl)]
++type FirstInstanceLocation = Arc<glow::UniformLocation>;
++#[cfg(not(webgl))]
++type FirstInstanceLocation = glow::UniformLocation;
++
+ #[derive(Debug)]
+ struct PipelineInner {
+     program: glow::Program,
+     sampler_map: SamplerBindMap,
+-    first_instance_location: Option<glow::UniformLocation>,
++    first_instance_location: Option<FirstInstanceLocation>,
+     immediates_descs: ArrayVec<ImmediateDesc, MAX_IMMEDIATES_COMMANDS>,
+     clip_distance_count: u32,
+ }
+@@ -906,7 +915,7 @@
+         vertex_count: u32,
+         first_instance: u32,
+         instance_count: u32,
+-        first_instance_location: Option<glow::UniformLocation>,
++        first_instance_location: Option<FirstInstanceLocation>,
+     },
+     DrawIndexed {
+         topology: u32,
+@@ -916,20 +925,20 @@
+         base_vertex: i32,
+         first_instance: u32,
+         instance_count: u32,
+-        first_instance_location: Option<glow::UniformLocation>,
++        first_instance_location: Option<FirstInstanceLocation>,
+     },
+     DrawIndirect {
+         topology: u32,
+         indirect_buf: glow::Buffer,
+         indirect_offset: wgt::BufferAddress,
+-        first_instance_location: Option<glow::UniformLocation>,
++        first_instance_location: Option<FirstInstanceLocation>,
+     },
+     DrawIndexedIndirect {
+         topology: u32,
+         index_type: u32,
+         indirect_buf: glow::Buffer,
+         indirect_offset: wgt::BufferAddress,
+-        first_instance_location: Option<glow::UniformLocation>,
++        first_instance_location: Option<FirstInstanceLocation>,
+     },
+     Dispatch([u32; 3]),
+     DispatchIndirect {
+@@ -1098,6 +1107,9 @@
+ #[derive(Default)]
+ pub struct CommandBuffer {
+     label: Option<String>,
++    #[cfg(webgl)]
++    commands: webgl_replay::Commands,
++    #[cfg(not(webgl))]
+     commands: Vec<Command>,
+     data_bytes: Vec<u8>,
+     queries: Vec<glow::Query>,
+diff --git a/src/gles/command.rs b/src/gles/command.rs
+--- a/src/gles/command.rs
++++ b/src/gles/command.rs
+@@ -34,7 +34,7 @@
+     instance_vbuf_mask: usize,
+     dirty_vbuf_mask: usize,
+     active_first_instance: u32,
+-    first_instance_location: Option<glow::UniformLocation>,
++    first_instance_location: Option<super::FirstInstanceLocation>,
+     immediates_descs: ArrayVec<super::ImmediateDesc, { super::MAX_IMMEDIATES_COMMANDS }>,
+     // The current state of the immediate data block.
+     current_immediates_data: [u32; super::MAX_IMMEDIATES],
+@@ -271,10 +271,23 @@
+         self.cmd_buffer.clear();
+     }
+     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
++        #[cfg(webgl)]
++        {
++            let mut ready = mem::take(&mut self.cmd_buffer);
++            ready.commands.leave_spares(&mut self.cmd_buffer.commands);
++            Ok(ready)
++        }
++        #[cfg(not(webgl))]
+         Ok(mem::take(&mut self.cmd_buffer))
+     }
+-    unsafe fn reset_all<I>(&mut self, _command_buffers: I) {
+-        //TODO: could re-use the allocations in all these command buffers
++    unsafe fn reset_all<I>(&mut self, _command_buffers: I)
++    where
++        I: Iterator<Item = super::CommandBuffer>,
++    {
++        #[cfg(webgl)]
++        self.cmd_buffer
++            .commands
++            .recycle(_command_buffers.map(|b| b.commands));
+     }
+
+     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)
+diff --git a/src/gles/device.rs b/src/gles/device.rs
+--- a/src/gles/device.rs
++++ b/src/gles/device.rs
+@@ -598,6 +598,8 @@
+         } else {
+             None
+         };
++        #[cfg(webgl)]
++        let first_instance_location = first_instance_location.map(Arc::new);
+
+         Ok(Arc::new(super::PipelineInner {
+             program,
 diff --git a/src/gles/queue.rs b/src/gles/queue.rs
 --- a/src/gles/queue.rs
 +++ b/src/gles/queue.rs
-@@ -8,6 +8,16 @@
+@@ -8,6 +8,30 @@
  use super::{conv::is_layered_target, lock, Command as C, PrivateCapabilities};
 
  const DEBUG_ID: u32 = 0;
++
++#[inline]
++fn first_instance_uniform(
++    location: &Option<super::FirstInstanceLocation>,
++) -> Option<&glow::UniformLocation> {
++    #[cfg(webgl)]
++    {
++        location.as_deref()
++    }
++    #[cfg(not(webgl))]
++    {
++        location.as_ref()
++    }
++}
 +
 +bitflags::bitflags! {
 +    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +157,7 @@ diff --git a/src/gles/queue.rs b/src/gles/queue.rs
 
  fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
      core::str::from_utf8(&data[range.start as usize..range.end as usize]).unwrap()
-@@ -195,6 +205,7 @@
+@@ -195,6 +219,7 @@
          command: &C,
          #[cfg_attr(target_arch = "wasm32", allow(unused))] data_bytes: &[u8],
          queries: &[glow::Query],
@@ -38,7 +165,51 @@ diff --git a/src/gles/queue.rs b/src/gles/queue.rs
      ) {
          match *command {
              C::Draw {
-@@ -1352,8 +1363,14 @@
+@@ -222,7 +247,10 @@
+                     }
+                 } else {
+                     unsafe {
+-                        gl.uniform_1_u32(first_instance_location.as_ref(), first_instance);
++                        gl.uniform_1_u32(
++                            first_instance_uniform(first_instance_location),
++                            first_instance,
++                        );
+                     }
+
+                     // Don't use `gl.draw_arrays` for `instance_count == 1`.
+@@ -266,7 +294,12 @@
+                         )
+                     }
+                 } else {
+-                    unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), first_instance) };
++                    unsafe {
++                        gl.uniform_1_u32(
++                            first_instance_uniform(first_instance_location),
++                            first_instance,
++                        )
++                    };
+
+                     if base_vertex == 0 {
+                         unsafe {
+@@ -302,7 +335,7 @@
+                 indirect_offset,
+                 ref first_instance_location,
+             } => {
+-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
++                unsafe { gl.uniform_1_u32(first_instance_uniform(first_instance_location), 0) };
+
+                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
+                 unsafe { gl.draw_arrays_indirect_offset(topology, indirect_offset as i32) };
+@@ -314,7 +347,7 @@
+                 indirect_offset,
+                 ref first_instance_location,
+             } => {
+-                unsafe { gl.uniform_1_u32(first_instance_location.as_ref(), 0) };
++                unsafe { gl.uniform_1_u32(first_instance_uniform(first_instance_location), 0) };
+
+                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
+                 unsafe {
+@@ -1352,8 +1385,14 @@
                  ref buffer_desc,
                  attribute_desc: ref vat,
              } => {
@@ -55,7 +226,7 @@ diff --git a/src/gles/queue.rs b/src/gles/queue.rs
 
                  if buffer.is_none() {
                      match vat.format_desc.attrib_kind {
-@@ -1379,7 +1396,7 @@
+@@ -1379,7 +1418,7 @@
                      //Note: there is apparently a bug on AMD 3500U:
                      // this call is ignored if the current array is disabled.
                      unsafe { gl.vertex_attrib_binding(vat.location, vat.buffer_index) };
@@ -64,7 +235,7 @@ diff --git a/src/gles/queue.rs b/src/gles/queue.rs
                      match vat.format_desc.attrib_kind {
                          super::VertexAttribKind::Float => unsafe {
                              gl.vertex_attrib_pointer_f32(
-@@ -1401,6 +1418,8 @@
+@@ -1401,6 +1440,8 @@
                              )
                          },
                      }
@@ -73,7 +244,7 @@ diff --git a/src/gles/queue.rs b/src/gles/queue.rs
                      unsafe { gl.vertex_attrib_divisor(vat.location, buffer_desc.step as u32) };
                  }
              }
-@@ -1930,9 +1949,36 @@
+@@ -1930,9 +1971,36 @@
                  }
              }
 
@@ -116,11 +287,69 @@ diff --git a/src/gles/webgl_replay.rs b/src/gles/webgl_replay.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/gles/webgl_replay.rs
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,547 @@
 +// WebGL2 replay is synchronous under the queue's context lock. Remember only
 +// bindings established by this command buffer, never ambient context state.
 +use super::{queue::VertexOps, Command as C, MAX_TEXTURE_SLOTS, MAX_VERTEX_ATTRIBUTES};
++use alloc::vec::Vec;
 +use glow::HasContext;
++
++// 小通道按需分配。长命令列表按页追加，避免在 Wasm 里反复搬运已录好的大块命令。
++#[derive(Default)]
++pub(super) struct Commands {
++    full: Vec<Vec<C>>,
++    tail: Vec<C>,
++    spare: Vec<Vec<C>>,
++}
++
++impl Commands {
++    const PAGE: usize = 256;
++    const MAX_SPARES: usize = (1536 * 1024) / (Self::PAGE * size_of::<C>());
++
++    #[inline]
++    pub(super) fn push(&mut self, cmd: C) {
++        if self.tail.len() == self.tail.capacity() && self.tail.len() >= 16 {
++            self.next_page();
++        }
++        self.tail.push(cmd);
++    }
++
++    #[cold]
++    fn next_page(&mut self) {
++        let page = self
++            .spare
++            .pop()
++            .unwrap_or_else(|| Vec::with_capacity(Self::PAGE));
++        self.full.push(core::mem::replace(&mut self.tail, page));
++    }
++
++    pub(super) fn iter(&self) -> impl Iterator<Item = &C> {
++        self.full.iter().flatten().chain(&self.tail)
++    }
++
++    pub(super) fn clear(&mut self) {
++        self.full.clear();
++        self.tail.clear();
++    }
++
++    // 编码器只保留尚未使用的空页，在途命令始终独占其所在的页。
++    pub(super) fn leave_spares(&mut self, encoder: &mut Self) {
++        encoder.spare = core::mem::take(&mut self.spare);
++    }
++
++    pub(super) fn recycle(&mut self, buffers: impl Iterator<Item = Self>) {
++        // 仅复用这次实际用到的页。下一次提交变小时自动释放多余空间。
++        self.spare.clear();
++        for buffer in buffers {
++            for mut page in buffer.full.into_iter().chain([buffer.tail]) {
++                if self.spare.len() < Self::MAX_SPARES && page.capacity() == Self::PAGE {
++                    page.clear();
++                    self.spare.push(page);
++                }
++            }
++        }
++    }
++}
 +
 +#[derive(Debug, PartialEq)]
 +pub(super) enum Action {
@@ -323,6 +552,54 @@ new file mode 100644
 +#[cfg(all(test, not(target_arch = "wasm32")))]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn command_pages_keep_order_and_only_reuse_released_buffers() {
++        let mut encoder = Commands::default();
++        let n = 16 + 2 * Commands::PAGE + 1;
++        for i in 0..n {
++            encoder.push(C::ClearDepth(i as f32));
++        }
++        let mut ready = core::mem::take(&mut encoder);
++        ready.leave_spares(&mut encoder);
++        assert_eq!(ready.full.len(), 3);
++        assert_eq!(ready.iter().count(), n);
++        for (i, cmd) in ready.iter().enumerate() {
++            assert!(matches!(cmd, C::ClearDepth(v) if *v == i as f32));
++        }
++        let last = ready.tail.as_ptr();
++        encoder.push(C::ClearDepth(-1.0));
++        assert_ne!(encoder.tail.as_ptr(), last);
++        let tiny = core::mem::take(&mut encoder);
++        encoder.recycle([tiny, ready].into_iter());
++        assert_eq!(encoder.spare.len(), 3);
++        assert!(encoder.spare.iter().all(Vec::is_empty));
++        for _ in 0..17 {
++            encoder.push(C::ClearDepth(0.0));
++        }
++        assert_eq!(encoder.tail.as_ptr(), last);
++        let mut second = core::mem::take(&mut encoder);
++        second.leave_spares(&mut encoder);
++        assert_eq!(encoder.spare.len(), 2);
++        assert!(second.spare.is_empty());
++        second.clear();
++        assert!(second.iter().next().is_none());
++        encoder.recycle(core::iter::empty());
++        assert!(encoder.spare.is_empty());
++    }
++
++    #[test]
++    fn command_pages_bound_idle_storage_without_limiting_draws() {
++        let mut encoder = Commands::default();
++        let n = (Commands::MAX_SPARES + 3) * Commands::PAGE;
++        for _ in 0..n {
++            encoder.push(C::ClearDepth(0.75));
++        }
++        assert_eq!(encoder.iter().count(), n);
++        let ready = core::mem::take(&mut encoder);
++        encoder.recycle(core::iter::once(ready));
++        assert_eq!(encoder.spare.len(), Commands::MAX_SPARES);
++    }
 +    use crate::gles::{conv, AttributeDesc, Buffer, BufferMapState, MaybeMutex, VertexBufferDesc};
 +    use alloc::sync::Arc;
 +    use core::num::NonZeroU32;
