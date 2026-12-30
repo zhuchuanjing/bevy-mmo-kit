@@ -22,6 +22,11 @@ GameSocket.ListenAt(port, socket => {
             for (int i = 0; i < 128; i++) socket.Send([6, 0, 8, 0, body[0], (byte)i]);
         }
         if (type == 3) return;
+        if (type == 6) {
+            socket.Send([6, 0, 6, 0, (byte)(socket.IsApplicationOrigin ? 1 : 0),
+                (byte)(socket.SessionCookie == null ? 0 : socket.SessionCookie == "sample" ? 1 : 2)]);
+            return;
+        }
         if (type == 7) { socket.Send([6, 0, 7, 0, body[0], body[1]]); return; }
         if (type == 5) {
             // 地图 tick 结束会话时，下一次异步读取可能仍在等待。
@@ -30,4 +35,4 @@ GameSocket.ListenAt(port, socket => {
             return;
         }
     }
-}, null, null);
+}, "https://game.example", "test_session", "testapp://runtime");

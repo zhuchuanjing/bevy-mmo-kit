@@ -6,6 +6,35 @@ const {once} = require("node:events");
 const path = require("node:path");
 const {chromium} = require("playwright");
 
+async function verifyOrigins(port) {
+    const url = "ws://127.0.0.1:" + port + "/game";
+    for (const [origin, app, cookie] of [["testapp://runtime",1,0], ["https://game.example",0,1], [null,0,1]]) {
+        const headers = {Cookie:"test_session=sample"};
+        if (origin) headers.Origin = origin;
+        const result = await new Promise((resolve, reject) => {
+            const ws = new WebSocket(url, {headers});
+            ws.binaryType = "arraybuffer";
+            ws.onopen = () => ws.send(new Uint8Array([5,0,6,0,0]));
+            ws.onmessage = e => resolve([...new Uint8Array(e.data)]);
+            ws.onerror = reject;
+            ws.onclose = () => reject(Error("来源测试未收到回应"));
+        });
+        assert.deepEqual(result, [6,0,6,0,app,cookie], origin);
+    }
+    for (const origin of ["testapp://runtime/", "testapp://RUNTIME", "testapp://other", "https://other.example"]) {
+        const status = await new Promise((resolve, reject) => {
+            const req = require("node:http").get(url.replace("ws:", "http:"), {headers:{
+                Origin:origin, Connection:"Upgrade", Upgrade:"websocket", "Sec-WebSocket-Version":"13",
+                "Sec-WebSocket-Key":require("node:crypto").randomBytes(16).toString("base64")
+            }}, res => { res.resume(); resolve(res.statusCode); });
+            req.on("upgrade", (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+            req.on("error", reject);
+        });
+        assert.equal(status, 403, origin);
+    }
+    console.log("应用来源精确匹配、网页来源检查与会话隔离通过");
+}
+
 async function verify(browser, port) {
     const page = await browser.newPage();
     const errors = [];
@@ -154,6 +183,7 @@ async function verify(browser, port) {
                 if (match) resolve(+match[1]);
             });
         });
+        await verifyOrigins(port);
         browser = await chromium.launch({channel:"chrome",headless:true});
         await verify(browser, port);
     } finally {

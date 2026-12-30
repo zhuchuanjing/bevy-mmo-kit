@@ -17,26 +17,42 @@ sealed partial class GameSocket {
     /// 握手请求里的平台会话 Cookie。浏览器已登录时令牌只在 Cookie 里，登录包可以不带令牌。
     public readonly string SessionCookie;
 
-    GameSocket(WebSocket socket, string sessionCookie) { this.socket = socket; SessionCookie = sessionCookie; }
+    /// 只标识握手来源，应用身份仍须由游戏服独立验证。
+    public readonly bool IsApplicationOrigin;
 
-    public static void ListenAt(int port, Action<GameSocket> handle, string allowedOrigins, string cookieName) {
+    GameSocket(WebSocket socket, string sessionCookie, bool isApplicationOrigin) {
+        this.socket = socket;
+        SessionCookie = sessionCookie;
+        IsApplicationOrigin = isApplicationOrigin;
+    }
+
+    public static void ListenAt(int port, Action<GameSocket> handle, string allowedOrigins, string cookieName) =>
+        ListenAt(port, handle, allowedOrigins, cookieName, null);
+
+    public static void ListenAt(int port, Action<GameSocket> handle, string allowedOrigins, string cookieName, string applicationOrigin) {
+        if (applicationOrigin != null &&
+            (!Uri.TryCreate(applicationOrigin, UriKind.Absolute, out var app) ||
+             app.Scheme is "http" or "https" || app.Host.Length == 0 || app.UserInfo.Length != 0 ||
+             app.GetLeftPart(UriPartial.Authority) != applicationOrigin))
+            throw new ArgumentException("应用来源须为独立协议和主机名", nameof(applicationOrigin));
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         listener.Start();
         Console.WriteLine($"游戏服已就绪 {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ws://127.0.0.1:{port}/game");
         for (;;) {
             var context = listener.GetContext();
-            ThreadPool.QueueUserWorkItem(_ => Accept(context, handle, allowedOrigins, cookieName));
+            ThreadPool.QueueUserWorkItem(_ => Accept(context, handle, allowedOrigins, cookieName, applicationOrigin));
         }
     }
 
-    static void Accept(HttpListenerContext context, Action<GameSocket> handle, string allowedOrigins, string cookieName) {
+    static void Accept(HttpListenerContext context, Action<GameSocket> handle, string allowedOrigins, string cookieName, string applicationOrigin) {
         try {
             var request = context.Request;
             // 本机开发服免验密码，禁止外站借玩家浏览器访问本机角色。
             // 公网发布时由 allowedOrigins 放行正式站点来源。
             var origin = request.Headers["Origin"];
-            if (!request.Url.IsLoopback || (origin != null && !AllowedOrigin(origin, allowedOrigins))) {
+            bool isApp = applicationOrigin != null && string.Equals(origin, applicationOrigin, StringComparison.Ordinal);
+            if (!request.Url.IsLoopback || (origin != null && !isApp && !AllowedOrigin(origin, allowedOrigins))) {
                 context.Response.StatusCode = 403;
                 context.Response.Close();
                 return;
@@ -47,7 +63,8 @@ sealed partial class GameSocket {
                 return;
             }
             using var ws = context.AcceptWebSocketAsync(null).GetAwaiter().GetResult().WebSocket;
-            handle(new GameSocket(ws, ReadSessionCookie(request.Headers["Cookie"], cookieName)));
+            var cookie = isApp ? null : ReadSessionCookie(request.Headers["Cookie"], cookieName);
+            handle(new GameSocket(ws, cookie, isApp));
             if (ws.State is WebSocketState.Open or WebSocketState.CloseReceived) {
                 using var timeout = new CancellationTokenSource(5000);
                 // 正常结束会话时等待对端的关闭帧，避免 Dispose 抢在浏览器确认前断开。
