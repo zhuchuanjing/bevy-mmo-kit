@@ -1,6 +1,7 @@
 //! 静态支撑面。三角形原样保存，同一三角形覆盖的连续格共用段头。
 //! 段长为零表示单个精确格，机关移除仍按 44 字节原记录逐字节匹配。
-use std::io;
+use bevy::prelude::IVec2;
+use std::{collections::HashMap, io, sync::Arc};
 
 const MAGIC: &[u8; 8] = b"\xff\xff\xff\xffSRF1";
 const HEADER: usize = 20;
@@ -111,6 +112,154 @@ impl Layout {
     }
 }
 
+struct Source {
+    layout: Layout,
+    data: Box<[u8]>,
+}
+
+struct Span {
+    record: u32,
+    start: u8,
+    count: u8,
+    skip: u8,
+}
+
+/// 八乘八个半米格共用一个位图。只留原段的偏移，不展开整张地图的逐格哈希表。
+pub(super) struct Tile {
+    source: Arc<Source>,
+    occupied: u64,
+    parts: Vec<Span>,
+}
+
+pub(super) fn locate(cell: IVec2) -> (IVec2, u8) {
+    (
+        IVec2::new(cell.x >> 3, -1 - (cell.y >> 3)),
+        ((cell.x & 7) * 8 + (cell.y & 7)) as u8,
+    )
+}
+
+impl Tile {
+    fn run(&self, part: &Span) -> Run<'_> {
+        self.source
+            .layout
+            .run(&self.source.data, part.record as usize)
+            .expect("分区段已经校验")
+    }
+
+    pub fn height(&self, slot: u8) -> Option<f32> {
+        if self.occupied & (1u64 << slot) == 0 {
+            return None;
+        }
+        let part = self
+            .parts
+            .iter()
+            .find(|p| slot.wrapping_sub(p.start) < p.count)
+            .expect("支撑格缺少对应段");
+        Some(
+            self.run(part)
+                .height(usize::from(part.skip + (slot - part.start)))
+                .expect("高度索引已校验"),
+        )
+    }
+
+    pub fn vertices(&self) -> Vec<[f32; 3]> {
+        let mut vertices = Vec::new();
+        for part in &self.parts {
+            let mut data = self
+                .run(part)
+                .triangle
+                .chunks_exact(4)
+                .map(|p| f32::from_le_bytes(p.try_into().unwrap()));
+            let tri: [[f32; 3]; 3] =
+                std::array::from_fn(|_| std::array::from_fn(|_| data.next().unwrap()));
+            if !vertices.chunks_exact(3).any(|t| t == tri) {
+                vertices.extend(tri);
+            }
+        }
+        vertices
+    }
+}
+
+pub(super) fn tiles(
+    data: &[u8],
+    w: usize,
+    h: usize,
+) -> io::Result<Option<HashMap<IVec2, Arc<Tile>>>> {
+    let Some(layout) = layout(data)? else {
+        return Ok(None);
+    };
+    let cells = w.checked_mul(h).ok_or_else(invalid)?;
+    if data.len() > u32::MAX as usize
+        || layout.count > cells
+        || w > i32::MAX as usize
+        || h > i32::MAX as usize
+    {
+        return Err(invalid());
+    }
+    if !data[HEADER..layout.start]
+        .chunks_exact(4)
+        .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite())
+    {
+        return Err(invalid());
+    }
+    let source = Arc::new(Source {
+        layout,
+        data: data.into(),
+    });
+    let mut pos = source.layout.start;
+    let mut left = source.layout.count;
+    let mut pages = HashMap::new();
+    while pos < data.len() {
+        let run = source.layout.run(data, pos)?;
+        left = left.checked_sub(run.count).ok_or_else(invalid)?;
+        if run.first >= cells || run.count > cells - run.first {
+            return Err(invalid());
+        }
+        // 校验所有外部下标。连续和常量段只需核对末项，字典已整体检查。
+        if run.mode == 0 {
+            for i in 0..run.count {
+                run.height(i)?;
+            }
+        } else if !run.height(run.count - 1)?.is_finite() {
+            return Err(invalid());
+        }
+        let mut skip = 0;
+        while skip < run.count {
+            let id = run.first + skip;
+            let (x, y) = (id / h, id % h);
+            let (key, start) = locate(IVec2::new(x as i32, y as i32));
+            let count = (run.count - skip).min(8 - (y & 7)).min(h - y);
+            let mask = ((1u64 << count) - 1) << start;
+            let page = pages.entry(key).or_insert_with(|| {
+                Arc::new(Tile {
+                    source: source.clone(),
+                    occupied: 0,
+                    parts: Vec::new(),
+                })
+            });
+            let page = Arc::get_mut(page).expect("构造期独占分区");
+            if page.occupied & mask != 0 {
+                return Err(io::Error::other(format!(
+                    "surfaces.bin 分区 {key} 支撑格 {id} 重复"
+                )));
+            }
+            page.occupied |= mask;
+            page.parts.push(Span {
+                record: pos as u32,
+                start,
+                count: count as u8,
+                skip: skip as u8,
+            });
+            skip += count;
+        }
+        pos += 8 + run.values.len();
+    }
+    if left != 0 {
+        return Err(invalid());
+    }
+    Ok(Some(pages))
+}
+
 pub(super) fn visit(
     data: &[u8],
     mut read: impl FnMut(Run<'_>) -> io::Result<()>,
@@ -219,7 +368,10 @@ mod tests {
         for i in [4, 8, 12, 16, 72, 74, 75, 76] {
             let mut bad = buf.clone();
             bad[i] = 255;
-            assert!(visit(&bad, |run| run.height(0).map(|_| ())).is_err(), "损坏字段 {i}");
+            assert!(
+                visit(&bad, |run| run.height(0).map(|_| ())).is_err(),
+                "损坏字段 {i}"
+            );
         }
         assert!(visit(&buf[..buf.len() - 1], |_| Ok(())).is_err());
     }

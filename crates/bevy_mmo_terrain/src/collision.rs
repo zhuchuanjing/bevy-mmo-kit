@@ -1,5 +1,5 @@
 //! 从场景的实体三角面还原碰撞，按水平位置分桶。射线使用 Bevy 自带的双面网格求交。
-use crate::grid::Grid;
+use crate::{grid::Grid, support_index::{self, Tile}};
 use bevy::{
     math::Affine3A,
     picking::mesh_picking::ray_cast::{Backfaces, RayMeshHit, ray_mesh_intersection},
@@ -12,6 +12,7 @@ use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 struct Bucket {
     data: OnceLock<Faces>,
     packed: Option<Packed>,
+    support: Option<Arc<Tile>>,
 }
 
 struct Packed {
@@ -23,12 +24,17 @@ struct Packed {
 
 impl Bucket {
     fn ready(vertices: Vec<[f32; 3]>) -> Self {
-        Self { data: OnceLock::from(Faces { vertices, ids: Vec::new() }), packed: None }
+        Self { data: OnceLock::from(Faces { vertices, ids: Vec::new() }), ..Default::default() }
     }
 
     // 只有实际射线、脚步或机关访问的四米桶才分配顶点。未命中近场也能同步检查远处目标。
     fn faces(&self) -> &Faces {
         self.data.get_or_init(|| {
+            if let Some(page) = &self.support {
+                let mut faces = Faces { vertices: page.vertices(), ids: Vec::new() };
+                faces.pack();
+                return faces;
+            }
             let Some(p) = &self.packed else { return Faces::default() };
             let (points, indices) = p.source[p.start..].split_at(p.points);
             let vertices = points.chunks_exact(12).map(|row| {
@@ -94,6 +100,7 @@ pub struct Models {
     walls: HashMap<IVec2, Bucket>,
     triangles: HashMap<IVec2, Bucket>,
     decks: HashMap<IVec2, f32>,
+    pages: HashMap<IVec2, Arc<Tile>>,
 }
 
 const WALL: &[u8; 8] = b"\xff\xff\xff\xffWAL1";
@@ -145,7 +152,7 @@ fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Buc
         }
         let start = raw.len() - bytes.len() - size - points.len();
         let packed = Packed { source: source.clone(), start, points: points.len(), indices: size };
-        if walls.insert(cell, Bucket { data: OnceLock::new(), packed: Some(packed) }).is_some() {
+        if walls.insert(cell, Bucket { data: OnceLock::new(), packed: Some(packed), support: None }).is_some() {
             return Err(bad());
         }
     }
@@ -164,10 +171,11 @@ impl Models {
                 bucket.pack();
             }
         }
-        for (&id, &height) in &layer.decks {
-            if self.decks.insert(id, height).is_some() {
+        for (id, height) in layer.heights() {
+            if self.deck(id).is_some() {
                 return Err(io::Error::other(format!("重叠的机关支撑格 {id}")));
             }
+            self.decks.insert(id, height);
         }
         Ok(())
     }
@@ -188,7 +196,7 @@ impl Models {
                 }
             }
         }
-        for id in layer.decks.keys() { self.decks.remove(id); }
+        for (id, _) in layer.heights() { self.decks.remove(&id); }
     }
 
     fn cell(p: Vec2) -> IVec2 {
@@ -221,6 +229,16 @@ impl Models {
             }
         }
         let cells = w.checked_mul(h).ok_or_else(|| io::Error::other("支撑面地图尺寸溢出"))?;
+        if !indexed {
+            for bucket in result.walls.values_mut() { bucket.pack(); }
+        }
+        if let Some(pages) = support_index::tiles(surfaces, w, h)? {
+            result.triangles = pages.iter().map(|(&cell, tile)| (cell, Bucket {
+                support: Some(tile.clone()), ..Default::default()
+            })).collect();
+            result.pages = pages;
+            return Ok(result);
+        }
         super::support_index::visit(surfaces, |run| {
             let mut data = run.triangle.chunks_exact(4).map(|p| f32::from_le_bytes(p.try_into().unwrap()));
             let tri: [[f32; 3]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| data.next().unwrap()));
@@ -247,9 +265,6 @@ impl Models {
             }
             Ok(())
         })?;
-        if !indexed {
-            for bucket in result.walls.values_mut() { bucket.pack(); }
-        }
         for bucket in result.triangles.values_mut() { bucket.pack(); }
         Ok(result)
     }
@@ -290,8 +305,25 @@ impl Models {
         false
     }
 
+    fn deck(&self, cell: IVec2) -> Option<f32> {
+        self.decks.get(&cell).copied().or_else(|| {
+            let (key, slot) = support_index::locate(cell);
+            self.pages.get(&key)?.height(slot)
+        })
+    }
+
+    fn heights(&self) -> impl Iterator<Item = (IVec2, f32)> + '_ {
+        self.decks.iter().map(|(&id, &height)| (id, height)).chain(self.pages.iter().flat_map(|(&key, tile)| {
+            let origin = IVec2::new(key.x, -key.y-1) * 8;
+            (0..64u8).filter_map(move |slot| {
+                let offset = IVec2::new(i32::from(slot/8), i32::from(slot%8));
+                tile.height(slot).map(|height| (origin+offset, height))
+            })
+        }))
+    }
+
     pub fn has_support(&self, p: Vec2) -> bool {
-        self.decks.contains_key(&(p * 2.).floor().as_ivec2())
+        self.deck((p * 2.).floor().as_ivec2()).is_some()
     }
 
     // 只取脚下同一层的支撑面。上层屋顶、桥下河床不会吸附角色。
@@ -315,9 +347,9 @@ impl Models {
     }
 
     pub fn support(&self, p: Vec2, level: f32, terrain_normal: Vec3) -> (f32, Vec3) {
-        let deck = self.decks.get(&(p * 2.).floor().as_ivec2());
+        let deck = self.deck((p * 2.).floor().as_ivec2());
         // 只有离散支撑高度时无法从河床推断桥面坡度。
-        let base = deck.map_or((level, terrain_normal), |&y| (y, Vec3::Y));
+        let base = deck.map_or((level, terrain_normal), |y| (y, Vec3::Y));
         let Some(vertices) = self.triangles.get(&Self::cell(Vec2::new(p.x, -p.y))) else { return base };
         let ray = Ray3d::new(Vec3::new(p.x, base.0 + 0.35, -p.y), Dir3::NEG_Y);
         vertices.hit(ray)
@@ -466,6 +498,37 @@ impl Blocking {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compressed_support_crosses_tiles_and_rows_without_eager_meshes() {
+        let mut raw = b"\xff\xff\xff\xffSRF1".to_vec();
+        for n in [5u32, 1, 5] { raw.extend(n.to_le_bytes()); }
+        for c in [0f32, 0., 0., 1., 0., 0., 0., 0., -1.] { raw.extend(c.to_le_bytes()); }
+        for n in 0..5 { raw.extend((n as f32).to_le_bytes()); }
+        raw.extend([7,0,0,0,0,0,0,133,0,0]);
+        let layer = Models::read(&[], &raw, [2,10]).unwrap();
+        assert_eq!(layer.pages.len(), 2);
+        assert!(layer.triangles.values().all(|b| b.data.get().is_none()));
+        for id in 0..20 {
+            let value = if (7..12).contains(&id) { Some((id-7) as f32) } else { None };
+            assert_eq!(layer.deck(IVec2::new(id/10, id%10)), value);
+        }
+        assert_eq!(layer.triangles[&IVec2::new(0,-1)].vertices.len(), 3);
+        assert!(layer.triangles[&IVec2::new(0,-2)].data.get().is_none());
+        let mut map = Models::default();
+        map.add_layer(&layer).unwrap();
+        assert_eq!(map.deck(IVec2::new(1, 1)), Some(4.));
+        map.remove_layer(&layer);
+        assert!(map.deck(IVec2::new(1, 1)).is_none());
+        let mut repeated = raw.clone();
+        repeated[8] = 10;
+        repeated.extend_from_slice(&raw[raw.len()-10..]);
+        assert!(Models::read(&[], &repeated, [2,10]).is_err());
+        raw[8] = 6;
+        let n = raw.len();
+        raw[n-3] = 134;
+        assert!(Models::read(&[], &raw, [2,10]).is_err());
+    }
+
     #[test]
     fn wall_index_preserves_order_and_checks_gate_and_lengths() {
         use sha2::{Digest, Sha256};
