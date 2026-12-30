@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mmo_kit"
-version = "0.1.29-rc.26"
+version = "0.1.29-rc.27"
 edition = "2024"
 
 description = "Integrated Bevy MMO plugins, browser runtime, managed server components and asset tools."
@@ -16,6 +16,7 @@ webgpu-web = ["bevy/webgpu", "bevy_mmo_render/webgpu-web"]
 webgl-web = ["bevy/webgl2", "bevy_mmo_render/webgl-web"]
 
 [dependencies]
+async-lock = "3.4"
 serde = { version = "1", features = ["derive"] }
 meshopt-rs = { version = "=0.1.2", features = ["experimental"] }
 bevy_mmo_audio = { version = "0.2", path = "../bevy_mmo_audio" }

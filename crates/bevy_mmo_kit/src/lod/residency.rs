@@ -1,7 +1,8 @@
 //! 只管理显式登记的静态世界坐标网格。地形高度、寻路、屋顶和镜头遮挡均独立于网格。
 use super::{Detail, geometry};
 use crate::{scene::LandscapeChunk, scenery::pages::{Page, PageLoader, Pages, Streaming}};
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
+use async_lock::Semaphore;
 use bevy::{
     camera::{primitives::Aabb, visibility::{RenderLayers, VisibilityRange}},
     light::{CascadeShadowConfig, NotShadowCaster},
@@ -13,9 +14,38 @@ use bevy::{
 // 在可见范围前再多准备一段。回收带比预取带宽，玩家在边界折返无需重复建模。
 const PREFETCH: f32 = 24.;
 const RELEASE: f32 = 56.;
+const PARALLEL_READS: usize = 8;
+
+struct Reads(Arc<Semaphore>);
+
+impl Default for Reads {
+    fn default() -> Self { Self(Arc::new(Semaphore::new(PARALLEL_READS))) }
+}
+
+impl Reads {
+    // 名额随实际读取结束归还。下一块不必等渲染线程再轮询一次。
+    fn start(&self, loader: &PageLoader, page: Page) -> Task<Result<Vec<u8>, String>> {
+        let load = loader.0;
+        let slots = self.0.clone();
+        let first = slots.try_acquire_arc().map(|permit| (permit, load(page.file())));
+        bevy::tasks::IoTaskPool::get().spawn(async move {
+            let (permit, task) = match first {
+                Some(job) => job,
+                None => (slots.acquire_arc().await, load(page.file())),
+            };
+            let bytes = task.await?;
+            drop(permit);
+            page.validate(&bytes)?;
+            Ok(bytes)
+        })
+    }
+}
 
 #[derive(Default)]
 pub(super) struct LastViews {
+    reads: Reads,
+    entering: bool,
+    prefetch_next: bool,
     pages: Pages,
     requests: HashMap<Page, Task<Result<Vec<u8>, String>>>,
     failures: HashMap<Page, (u8, String)>,
@@ -26,9 +56,13 @@ pub(super) struct LastViews {
 }
 
 impl LastViews {
-    fn report(&self, status: &mut Streaming) {
+    fn report(&mut self, status: &mut Streaming) {
         status.pending = self.waiting.len();
         status.error = self.failures.values().find(|(attempt, _)| *attempt >= 3).map(|(_, error)| error.clone());
+        if self.entering && self.waiting.is_empty() {
+            self.entering = false;
+            self.prefetch_next = true;
+        }
     }
 }
 
@@ -86,13 +120,17 @@ pub(super) fn update(
         (*t.back(), c.bounds.last().copied().unwrap_or_default())
     });
     let keys = || views().map(|(_, t, p, _)| (*t, p.get_clip_from_view()));
-    if !dropped && added.is_empty() && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
+    if !dropped && added.is_empty() && !last.prefetch_next && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
         if !last.waiting.is_empty() {
             assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
             last.report(&mut status);
         }
         return;
     }
+    if !added.is_empty() && (last.cameras.is_empty() || dropped) {
+        last.entering = true;
+    }
+    last.prefetch_next = false;
     last.cameras.clear();
     last.cameras.extend(keys());
     last.shadows.clear();
@@ -103,12 +141,13 @@ pub(super) fn update(
             ShadowSweep::new(&frustum, transform, sun, distance)).collect();
         (transform.translation, frustum, sweeps)
     }).collect();
+    let mut reclaim = dropped || !last.waiting.is_empty();
     last.waiting.clear();
-    let mut wanted = HashSet::new();
-    let mut instances = HashSet::new();
+    let mut retained = Vec::new();
     let mut restore = Vec::new();
     for (entity, chunk, resident, range, detail) in &chunks {
-        let pad = if resident { RELEASE } else { PREFETCH };
+        // 首帧先保证所有相机、反射、投影和近景。即使镜头静止，次帧也会恢复整圈预取。
+        let pad = if resident { RELEASE } else if last.entering { 0. } else { PREFETCH };
         let bounds = chunk.bounds;
         let center = Vec3::from(bounds.center);
         let half = Vec3::from(bounds.half_extents);
@@ -127,13 +166,13 @@ pub(super) fn update(
             sweeps.iter().any(|sweep| sweep.intersects(&expanded))
         });
         if needed {
-            wanted.extend(chunk.pages());
-            if let Some((key, _)) = chunk.prototype() { instances.insert(key); }
+            retained.push(chunk);
             if !resident {
                 let distance = views.iter().map(|(eye, _, _)| ((center - *eye).abs() - half).max(Vec3::ZERO).length_squared()).fold(f32::INFINITY, f32::min);
                 restore.push((distance, entity));
             }
         } else if resident {
+            reclaim = true;
             // 移除最后的强句柄，让 Bevy 同时回收 GPU 缓冲和未提交的中、远档顶点。
             if let Some(proxy) = detail.and_then(|d| d.proxy) {
                 commands.entity(proxy).despawn();
@@ -142,10 +181,19 @@ pub(super) fn update(
             commands.entity(entity).remove::<(Mesh3d, Detail)>();
         }
     }
-    last.failures.retain(|key, _| wanted.contains(key));
-    last.requests.retain(|key, _| wanted.contains(key));
-    last.pages.retain(|key, _| wanted.contains(key));
-    last.instances.retain(|key, _| instances.contains(key));
+    // 只有卸载或撤销未完成任务时，才需要按内容摘要重算所有共享引用。
+    if reclaim {
+        let mut wanted = HashSet::new();
+        let mut instances = HashSet::new();
+        for chunk in retained {
+            wanted.extend(chunk.pages());
+            if let Some((key, _)) = chunk.prototype() { instances.insert(key); }
+        }
+        last.failures.retain(|key, _| wanted.contains(key));
+        last.requests.retain(|key, _| wanted.contains(key));
+        last.pages.retain(|key, _| wanted.contains(key));
+        last.instances.retain(|key, _| instances.contains(key));
+    }
     restore.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     last.waiting.extend(restore.into_iter().map(|(_, id)| id));
     assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
@@ -157,7 +205,7 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut 
     loader: Option<&PageLoader>, get: impl Fn(Entity) -> &'a LandscapeChunk) {
     state.requests.retain(|page, task| {
         let Some(result) = block_on(poll_once(task)) else { return true };
-        match result.and_then(|bytes| page.validate(&bytes).map(|_| bytes)) {
+        match result {
             Ok(bytes) => {
                 state.pages.insert(*page, bytes);
                 state.failures.remove(page);
@@ -180,9 +228,10 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut 
         for page in chunk.pages() {
             if state.pages.contains_key(&page) { continue; }
             ready = false;
-            if state.requests.len() < 8 && state.failures.get(&page).is_none_or(|(n, _)| *n < 3) {
-                let load = loader.expect("场景缺少地物分块读取器").0;
-                state.requests.entry(page).or_insert_with(|| load(page.file()));
+            // 渲染繁忙时最多提前准备下一批，避免把整张地图的解压结果积压在任务里。
+            if state.requests.len() < 2 * PARALLEL_READS && state.failures.get(&page).is_none_or(|(n, _)| *n < 3) {
+                let load = loader.expect("场景缺少地物分块读取器");
+                state.requests.entry(page).or_insert_with(|| state.reads.start(load, page));
             }
         }
         if !ready { return true; }
@@ -273,6 +322,31 @@ mod tests {
     }
 
     #[test]
+    fn first_view_defers_only_the_outer_band_and_wakes_a_stationary_camera() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add_plugins(super::super::LodPlugin);
+        let world = app.world_mut();
+        let mut materials = Assets::<crate::scene::TerrainMaterial>::default();
+        let (land, _) = crate::scene::Ground { diffuse: default(), weights: default(), lightmap: default(),
+            micro: default(), scales: vec![1.], scales_y: None, player: Vec4::ZERO }.into_material();
+        // 地形在镜头后方 110 米，落在 96 米近景圈与 120 米预取圈之间。
+        spawn_terrain_chunks(&mut world.commands(), &mut materials, land, &[0.; 1089],
+            [33, 33], Vec2::ZERO, Vec2::splat(32.));
+        world.flush();
+        let id = world.query_filtered::<Entity, With<LandscapeChunk>>().single(world).unwrap();
+        let bounds = world.get::<LandscapeChunk>(id).unwrap().bounds;
+        let mut eye = Vec3::from(bounds.center);
+        eye.z -= bounds.half_extents.z + 110.;
+        world.spawn((Camera3d::default(), MainCamera, Transform::from_translation(eye)));
+        app.update();
+        assert!(app.world().get::<Mesh3d>(id).is_none());
+        assert_eq!(app.world().resource::<Streaming>().pending, 0);
+        app.update();
+        assert!(app.world().get::<Mesh3d>(id).is_some());
+    }
+
+    #[test]
     fn delayed_page_is_shared_and_stale_work_does_not_revive_a_scene() {
         use crate::scenery::pages::Reader;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -303,6 +377,31 @@ mod tests {
             let (geometry, instance) = reader.read(3,3,true,true).unwrap();
             let instance = instance.unwrap();
             assert!(instance.page().validate(&[1;42]).is_err());
+            if ids.is_empty() {
+                // 让前八个任务占住所有名额，放行后不推进 app 即可读完后续块。
+                static STARTED: AtomicUsize = AtomicUsize::new(0);
+                static GATE: Semaphore = Semaphore::new(0);
+                let reads = Reads::default();
+                let loader = PageLoader(|_| {
+                    STARTED.fetch_add(1, Ordering::SeqCst);
+                    bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async {
+                        let _permit = GATE.acquire().await;
+                        Ok(vec![0;42])
+                    })
+                });
+                let tasks: Vec<_> = (0..19).map(|_| reads.start(&loader, instance.page())).collect();
+                assert_eq!(STARTED.load(Ordering::SeqCst), 8);
+                GATE.add_permits(8);
+                for _ in 0..500 {
+                    if tasks.iter().all(Task::is_finished) { break; }
+                    // 单线程测试池只在有新任务时驱动本地队列，不依赖应用更新或绘制。
+                    bevy::tasks::IoTaskPool::get().spawn(async {}).detach();
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert!(tasks.iter().all(Task::is_finished));
+                for task in tasks { assert_eq!(block_on(task).unwrap(), vec![0;42]); }
+                assert_eq!(STARTED.load(Ordering::SeqCst), 19);
+            }
             ids.push(app.world_mut().spawn(LandscapeChunk::instance(&geometry,instance)).id());
         }
         reader.finish().unwrap();
