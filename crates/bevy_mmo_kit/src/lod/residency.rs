@@ -15,6 +15,9 @@ use bevy::{
 const PREFETCH: f32 = 24.;
 const RELEASE: f32 = 56.;
 const PARALLEL_READS: usize = 8;
+// 只对有唯一跟随角色的场景分段。登录、预览和无角色的离线工具仍按所有相机提交。
+const START_RADIUS: f32 = 24.;
+const BACKGROUND_BATCH: usize = 6;
 
 struct Reads(Arc<Semaphore>);
 
@@ -45,6 +48,7 @@ impl Reads {
 pub(super) struct LastViews {
     reads: Reads,
     entering: bool,
+    focus: Option<Vec2>,
     prefetch_next: bool,
     pages: Pages,
     requests: HashMap<Page, Task<Result<Vec<u8>, String>>>,
@@ -101,6 +105,7 @@ pub(super) fn update(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Query<(&Camera, &Transform, &Projection, Option<&RenderLayers>), With<Camera3d>>,
+    targets: Query<&Transform, With<crate::view::FocusTarget>>,
     suns: Query<(&DirectionalLight, &Transform, &CascadeShadowConfig)>,
     mut last: Local<LastViews>,
     added: Query<(), Added<LandscapeChunk>>,
@@ -120,7 +125,10 @@ pub(super) fn update(
         (*t.back(), c.bounds.last().copied().unwrap_or_default())
     });
     let keys = || views().map(|(_, t, p, _)| (*t, p.get_clip_from_view()));
-    if !dropped && added.is_empty() && !last.prefetch_next && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
+    let focus = targets.single().ok().map(|t| t.translation.xz());
+    let same_focus = if last.entering { last.focus == focus } else { last.focus.is_some() == focus.is_some() };
+    if !dropped && same_focus && added.is_empty() && !last.prefetch_next
+        && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
         if !last.waiting.is_empty() {
             assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
             last.report(&mut status);
@@ -130,6 +138,7 @@ pub(super) fn update(
     if !added.is_empty() && (last.cameras.is_empty() || dropped) {
         last.entering = true;
     }
+    last.focus = focus;
     last.prefetch_next = false;
     last.cameras.clear();
     last.cameras.extend(keys());
@@ -141,18 +150,21 @@ pub(super) fn update(
             ShadowSweep::new(&frustum, transform, sun, distance)).collect();
         (transform.translation, frustum, sweeps)
     }).collect();
-    let mut reclaim = dropped || !last.waiting.is_empty();
-    last.waiting.clear();
+    // 等候中的实体不等于真正卸载。只在需求集合缩小时扫描已驻留块的共享引用。
+    let mut reclaim = dropped;
+    let mut previous = std::mem::take(&mut last.waiting);
     let mut retained = Vec::new();
     let mut restore = Vec::new();
     for (entity, chunk, resident, range, detail) in &chunks {
-        // 首帧先保证所有相机、反射、投影和近景。即使镜头静止，次帧也会恢复整圈预取。
+        // 从角色脚下到分区包围盒的水平距离。大地块的中心可能在角色几十米外。
         let pad = if resident { RELEASE } else if last.entering { 0. } else { PREFETCH };
         let bounds = chunk.bounds;
         let center = Vec3::from(bounds.center);
         let half = Vec3::from(bounds.half_extents);
         let expanded = Aabb { center: bounds.center, half_extents: bounds.half_extents + pad };
-        let needed = views.iter().any(|(eye, frustum, sweeps)| {
+        let distance = focus.map(|point| ((center.xz() - point).abs() - half.xz()).max(Vec2::ZERO).length_squared());
+        let near = distance.is_some_and(|d| d <= START_RADIUS * START_RADIUS);
+        let needed = near || (!(last.entering && focus.is_some()) && views.iter().any(|(eye, frustum, sweeps)| {
             let delta = center - *eye;
             if let Some(range) = range {
                 // 草簇由 Bevy 按包围盒中心判断距离，保留整圈，转身时无需重新装配。
@@ -164,11 +176,11 @@ pub(super) fn update(
                 return true;
             }
             sweeps.iter().any(|sweep| sweep.intersects(&expanded))
-        });
+        }));
         if needed {
             retained.push(chunk);
             if !resident {
-                let distance = views.iter().map(|(eye, _, _)| ((center - *eye).abs() - half).max(Vec3::ZERO).length_squared()).fold(f32::INFINITY, f32::min);
+                let distance = distance.unwrap_or_else(|| views.iter().map(|(eye, _, _)| ((center - *eye).abs() - half).max(Vec3::ZERO).length_squared()).fold(f32::INFINITY, f32::min));
                 restore.push((distance, entity));
             }
         } else if resident {
@@ -181,6 +193,12 @@ pub(super) fn update(
             commands.entity(entity).remove::<(Mesh3d, Detail)>();
         }
     }
+    if !reclaim && !previous.is_empty() {
+        let still_needed: HashSet<_> = restore.iter().map(|&(_, id)| id).collect();
+        reclaim = previous.iter().any(|entity| !still_needed.contains(entity));
+    }
+    previous.clear();
+    last.waiting = previous;
     // 只有卸载或撤销未完成任务时，才需要按内容摘要重算所有共享引用。
     if reclaim {
         let mut wanted = HashSet::new();
@@ -222,6 +240,7 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut 
     let mut jobs = Vec::new();
     let mut building = HashSet::new();
     let mut copies = Vec::new();
+    let background = state.focus.is_some() && !state.entering;
     state.waiting.retain(|&id| {
         let chunk = get(id);
         let mut ready = true;
@@ -234,7 +253,8 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut 
                 state.requests.entry(page).or_insert_with(|| state.reads.start(load, page));
             }
         }
-        if !ready { return true; }
+        // 网络仍独立补位，限制首帧后每次交给 LOD 和上传队列的新网格数。
+        if !ready || (background && jobs.len() >= BACKGROUND_BATCH) { return true; }
         if let Some((key, translation)) = chunk.prototype() {
             commands.entity(id).insert(Transform::from_translation(translation));
             if state.instances.contains_key(&key) || !building.insert(key) {
@@ -344,6 +364,29 @@ mod tests {
         assert_eq!(app.world().resource::<Streaming>().pending, 0);
         app.update();
         assert!(app.world().get::<Mesh3d>(id).is_some());
+    }
+
+    #[test]
+    fn first_frame_uses_player_footprint_then_streams_even_when_idle() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add_plugins(super::super::LodPlugin);
+        let w = app.world_mut();
+        w.spawn((Camera3d::default(), MainCamera, Transform::from_xyz(200., 5., 0.)));
+        w.spawn((crate::view::FocusTarget { height: 1. }, Transform::from_xyz(240., 200., 0.)));
+        let tile = |x| LandscapeChunk::terrain(vec![0.; 1089].into(), [33,33], Vec2::new(x,0.), Vec2::splat(32.)).next().unwrap();
+        let under = w.spawn(tile(239.)).id();
+        let far: Vec<_> = (0..15).map(|i| w.spawn(tile(132. + i as f32)).id()).collect();
+        let count = |app: &App| far.iter().filter(|&&e| app.world().get::<Mesh3d>(e).is_some()).count();
+        app.update();
+        assert!(app.world().get::<Mesh3d>(under).is_some());
+        assert_eq!(count(&app), 0);
+        assert_eq!(app.world().resource::<Streaming>().pending, 0);
+        app.update();
+        assert_eq!(count(&app), BACKGROUND_BATCH);
+        for _ in 0..3 { app.update(); }
+        assert_eq!(count(&app), far.len());
+        assert_eq!(app.world().resource::<Streaming>().pending, 0);
     }
 
     #[test]

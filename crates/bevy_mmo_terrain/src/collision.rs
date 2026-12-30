@@ -5,16 +5,57 @@ use bevy::{
     picking::mesh_picking::ray_cast::{Backfaces, RayMeshHit, ray_mesh_intersection},
     prelude::*,
 };
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::{Arc, OnceLock}};
 
 // 同桶的相邻墙面和地面共用顶点。索引直接交给 Bevy，不在每次移动或点击时解压。
 #[derive(Default)]
 struct Bucket {
+    data: OnceLock<Faces>,
+    packed: Option<Packed>,
+}
+
+struct Packed {
+    source: Arc<[u8]>,
+    start: usize,
+    points: usize,
+    indices: usize,
+}
+
+impl Bucket {
+    fn ready(vertices: Vec<[f32; 3]>) -> Self {
+        Self { data: OnceLock::from(Faces { vertices, ids: Vec::new() }), packed: None }
+    }
+
+    // 只有实际射线、脚步或机关访问的四米桶才分配顶点。未命中近场也能同步检查远处目标。
+    fn faces(&self) -> &Faces {
+        self.data.get_or_init(|| {
+            let Some(p) = &self.packed else { return Faces::default() };
+            let (points, indices) = p.source[p.start..].split_at(p.points);
+            let vertices = points.chunks_exact(12).map(|row| {
+                std::array::from_fn(|i| f32::from_le_bytes(row[4*i..4*i+4].try_into().unwrap()))
+            }).collect();
+            Faces { vertices, ids: indices[..p.indices].to_vec() }
+        })
+    }
+}
+impl std::ops::Deref for Bucket {
+    type Target = Faces;
+    fn deref(&self) -> &Faces { self.faces() }
+}
+impl std::ops::DerefMut for Bucket {
+    fn deref_mut(&mut self) -> &mut Faces {
+        self.faces();
+        self.data.get_mut().unwrap()
+    }
+}
+
+#[derive(Default)]
+struct Faces {
     vertices: Vec<[f32; 3]>,
     ids: Vec<u8>,
 }
 
-impl Bucket {
+impl Faces {
     fn pack(&mut self) {
         self.vertices.shrink_to_fit();
         if self.vertices.len() < 6 || !self.ids.is_empty() { return; }
@@ -84,6 +125,7 @@ fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Buc
         return Err(bad());
     }
     let mut walls = HashMap::with_capacity(n);
+    let source: Arc<[u8]> = raw.into();
     for _ in 0..n {
         let row = take(&mut bytes, 12).ok_or_else(bad)?;
         let cell = IVec2::new(pair(row) as i16 as i32, pair(&row[2..]) as i16 as i32);
@@ -98,13 +140,12 @@ fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Buc
         if ids.iter().any(|&id| id as usize >= len) {
             return Err(bad());
         }
-        let mut vertices = Vec::with_capacity(len);
-        for p in points.chunks_exact(12) {
-            let v = std::array::from_fn(|i| f32::from_le_bytes(p[4*i..4*i+4].try_into().unwrap()));
-            if !v.iter().all(|c| c.abs() <= 16384.) { return Err(bad()); }
-            vertices.push(v);
+        if !points.chunks_exact(4).all(|p| f32::from_le_bytes(p.try_into().unwrap()).abs() <= 16384.) {
+            return Err(bad());
         }
-        if walls.insert(cell, Bucket { vertices, ids: ids.to_vec() }).is_some() {
+        let start = raw.len() - bytes.len() - size - points.len();
+        let packed = Packed { source: source.clone(), start, points: points.len(), indices: size };
+        if walls.insert(cell, Bucket { data: OnceLock::new(), packed: Some(packed) }).is_some() {
             return Err(bad());
         }
     }
@@ -119,7 +160,7 @@ impl Models {
                 let bucket = to.entry(cell).or_default();
                 let mut merged = bucket.expanded().into_owned();
                 merged.extend_from_slice(&vertices.expanded());
-                *bucket = Bucket { vertices: merged, ids: Vec::new() };
+                *bucket = Bucket::ready(merged);
                 bucket.pack();
             }
         }
@@ -142,7 +183,7 @@ impl Models {
                 if merged.is_empty() {
                     to.remove(cell);
                 } else {
-                    *bucket = Bucket { vertices: merged, ids: Vec::new() };
+                    *bucket = Bucket::ready(merged);
                     bucket.pack();
                 }
             }
@@ -439,6 +480,7 @@ mod tests {
         strip_walls(&mut data, &remove).unwrap();
         assert!(strip_walls(&mut data, &[]).is_err());
         let buckets = wall_buckets(&data, 16, 16).unwrap();
+        assert!(buckets[&IVec2::new(0,-1)].data.get().is_none());
         assert_eq!(&*buckets[&IVec2::new(0,-1)].expanded(), &[v[0],v[1],v[2],v[2],v[1],v[0]]);
         assert!(wall_buckets(&data, 15, 16).is_err());
         for i in 0..data.len() { assert!(wall_buckets(&data[..i], 16, 16).is_err()); }
@@ -480,7 +522,7 @@ mod tests {
         for reverse in [false, true] {
             let mut tri = [[0., 4., 0.], [1., 4.5, 0.], [0., 4., -1.]];
             if reverse { tri.swap(1, 2); }
-            models.triangles.insert(Models::cell(Vec2::new(p.x, -p.y)), Bucket { vertices: tri.to_vec(), ids: vec![] });
+            models.triangles.insert(Models::cell(Vec2::new(p.x, -p.y)), Bucket::ready(tri.to_vec()));
             models.decks.clear();
             assert_eq!(models.support(p, 0., terrain), (0., terrain));
             assert_eq!(models.support(p, 5., terrain), (5., terrain));
