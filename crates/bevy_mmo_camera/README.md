@@ -19,9 +19,11 @@ numbers all stay outside.
 
 ```toml
 [dependencies]
-bevy_mmo_camera = "0.1.2"
+bevy_mmo_camera = "0.1.3"
 ```
 
 ## License
 
 Licensed under either of Apache License, Version 2.0 or MIT license at your option.
+
+For touch input, call `camera::OrbitTouches::begin_frame`, pass the window's touch events to `track` in order, then call `finish_frame`. Allow only contacts starting on the scene. A joystick or UI finger can remain held while two other fingers control distance. Apply `zoom` once per frame. Use `ZoomSmoothing::distance` before camera obstruction tests and preserve the target orbit between frames.

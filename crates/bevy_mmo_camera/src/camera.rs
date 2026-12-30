@@ -262,7 +262,7 @@ mod tests {
     }
 
     // 经典版的手感：键盘转向，拖动灵敏度按原版镜头速度换算，滚轮每格 30 米每秒。
-    fn classic(speed: f32) -> OrbitTuning {
+    pub(super) fn classic(speed: f32) -> OrbitTuning {
         let drag = 0.005 * (speed + 60.) / 260.;
         OrbitTuning { keyboard: true, yaw: drag, pitch: drag, zoom: 30., zoom_dt_cap: 1. / 30., distance: (1.2, 15.), pitch_range: (-45f32.to_radians(), 80f32.to_radians()) }
     }
@@ -349,3 +349,6 @@ mod tests {
         assert!(cam.yaw.abs() < 0.3 + 1e-6);
     }
 }
+
+mod touches;
+pub use touches::{OrbitTouches, ZoomSmoothing};
