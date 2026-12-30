@@ -85,10 +85,15 @@ impl Frontier {
 
 thread_local! { static SEARCH: RefCell<Search> = RefCell::default(); }
 
+// 服务端可单独编译本文件，不依赖客户端的分页资源和渲染模块。
+pub(crate) trait GridFlags: Sync {
+    fn flag(&self, raw: &[u8], x: usize, z: usize, mesh: bool) -> u8;
+}
+
 #[derive(Clone, Copy)]
 pub struct Grid<'a> {
     cells: &'a [u8],
-    paged: Option<(&'a crate::grid_pages::Routes, usize)>,
+    paged: Option<(&'a dyn GridFlags, usize)>,
     stride: usize,
     mesh: bool,
 }
@@ -104,7 +109,7 @@ impl<'a> Grid<'a> {
         Some(Self { paged: None, cells: &raw[8..], stride: h * 2, mesh })
     }
 
-    pub(crate) fn paged(raw: &'a [u8], routes: &'a crate::grid_pages::Routes, w:usize, h:usize, mesh:bool)->Self {
+    pub(crate) fn paged(raw: &'a [u8], routes: &'a dyn GridFlags, w:usize, h:usize, mesh:bool)->Self {
         Self { cells:raw, paged:Some((routes,w*h*4)), stride:h*2, mesh }
     }
     #[inline]

@@ -1,5 +1,6 @@
 //! 玩家路线只需低四位，远程寻路仍能遍历完整地图。已加载页还原全部有向边。
 //! 机关涉及的 8×8 个半米格为私有可写区，换页不会覆盖机关状态。
+use crate::grid::GridFlags;
 use crate::scenery::pages::Page;
 use bevy::prelude::Vec2;
 use std::{io, sync::Arc};
@@ -112,27 +113,6 @@ impl Routes {
         (code & FULL != 0).then(|| self.body + (code - FULL) + j)
     }
     #[inline]
-    pub(crate) fn flag(&self, raw: &[u8], x: usize, z: usize, mesh: bool) -> u8 {
-        let (code, j) = self.tile(raw, x, z);
-        if code & FULL != 0 {
-            return raw[self.body + (code - FULL) + j];
-        }
-        if mesh {
-            let id = x / SIDE * self.cols + z / SIDE;
-            let page = &self.pages[id];
-            if page.page.is_none() {
-                return raw[16 + 32 * id];
-            }
-            return page
-                .data
-                .as_ref()
-                .map_or(0, |data| data[x % SIDE * SIDE + z % SIDE]);
-        }
-        if code < 16 {
-            return code as u8;
-        }
-        (raw[self.body + (code - 16) + j / 2] >> (4 * (j % 2))) & 15
-    }
     pub(crate) fn ready(&self, p: Vec2) -> bool {
         let id = (p.x as usize / 64) * self.cols + p.y as usize / 64;
         self.pages
@@ -269,5 +249,29 @@ mod tests {
         raw[52..56].copy_from_slice(&16u32.to_le_bytes());
         raw.truncate(raw.len() - 32);
         assert!(Blocking::from_bytes("索引", raw, 5, 8, 4, false).is_err());
+    }
+}
+
+impl GridFlags for Routes {
+    fn flag(&self, raw: &[u8], x: usize, z: usize, mesh: bool) -> u8 {
+        let (code, j) = self.tile(raw, x, z);
+        if code & FULL != 0 {
+            return raw[self.body + (code - FULL) + j];
+        }
+        if mesh {
+            let id = x / SIDE * self.cols + z / SIDE;
+            let page = &self.pages[id];
+            if page.page.is_none() {
+                return raw[16 + 32 * id];
+            }
+            return page
+                .data
+                .as_ref()
+                .map_or(0, |data| data[x % SIDE * SIDE + z % SIDE]);
+        }
+        if code < 16 {
+            return code as u8;
+        }
+        (raw[self.body + (code - 16) + j / 2] >> (4 * (j % 2))) & 15
     }
 }
