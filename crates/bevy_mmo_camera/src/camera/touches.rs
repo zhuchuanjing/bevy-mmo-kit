@@ -21,6 +21,7 @@ struct Pinch {
     other: Finger,
     span: f32,
     active: bool,
+    ended: Option<u64>,
 }
 
 /// 一个窗口的单指转镜和双指缩放。坐标单位为逻辑像素。
@@ -91,7 +92,9 @@ impl OrbitTouches {
         let id = event.id;
         let pos = event.position;
         if event.phase == TouchPhase::Started {
-            if !allow_start || !pos.is_finite() || self.pair.is_some() {
+            if !allow_start || !pos.is_finite() { return None; }
+            self.finish_release();
+            if self.pair.is_some() {
                 return None;
             }
             if let Some(first) = &mut self.first {
@@ -101,7 +104,7 @@ impl OrbitTouches {
                 self.motion = Vec2::ZERO;
                 self.paired = true;
                 first.moved = true;
-                self.pair = Some(Pinch { other: Finger { id, pos }, span: first.finger.pos.distance(pos).max(MIN_SPAN), active: false });
+                self.pair = Some(Pinch { other: Finger { id, pos }, span: first.finger.pos.distance(pos).max(MIN_SPAN), active: false, ended: None });
             } else {
                 self.first = Some(Drag { finger: Finger { id, pos }, anchor: pos, started: now, moved: false });
             }
@@ -114,6 +117,11 @@ impl OrbitTouches {
         }
         if event.phase == TouchPhase::Canceled || !pos.is_finite() {
             self.motion = Vec2::ZERO;
+            if let Some(other) = self.pair.as_ref().and_then(|p| p.ended)
+                && other != id
+            {
+                self.release(other);
+            }
             self.release(id);
             return None;
         }
@@ -123,8 +131,19 @@ impl OrbitTouches {
             pair.other.pos = pos;
         }
         if event.phase == TouchPhase::Ended {
+            // 同帧另一指可能还会移动或抬起，等两指的末尾位置都确定后再计算一次。
+            if let Some(pair) = &mut self.pair {
+                if let Some(ended) = pair.ended {
+                    if id != ended {
+                        self.finish_release();
+                        self.release(id);
+                    }
+                } else {
+                    pair.ended = Some(id);
+                }
+                return None;
+            }
             let tap = (!first.moved && first.anchor.distance_squared(pos) < DEAD_ZONE * DEAD_ZONE).then_some((pos, now - first.started));
-            self.measure();
             self.release(id);
             return tap;
         }
@@ -153,6 +172,13 @@ impl OrbitTouches {
         pair.span = span;
     }
 
+    fn finish_release(&mut self) {
+        if let Some(id) = self.pair.as_ref().and_then(|p| p.ended) {
+            self.measure();
+            self.release(id);
+        }
+    }
+
     fn release(&mut self, id: u64) {
         let Some(first) = &mut self.first else { return };
         if let Some(pair) = self.pair.take() {
@@ -167,6 +193,7 @@ impl OrbitTouches {
 
     /// 未收到结束事件时用当前按压集合修复状态。丢失的手指不触发点击。
     pub fn finish_frame(&mut self, touches: &Touches) {
+        self.finish_release();
         if let Some(p) = &self.pair
             && touches.get_pressed(p.other.id).is_none()
         {
@@ -239,6 +266,7 @@ mod tests {
         g.measure();
         assert_eq!(g.zoom_ratio(), 1.);
         assert_eq!(g.track(&input(2, Ended, 22.), 0.2, false), None);
+        g.finish_release();
         assert_eq!(g.zoom_ratio(), 0.5);
         assert!(g.pinching());
         assert_eq!(g.motion(), Vec2::ZERO);
@@ -246,6 +274,26 @@ mod tests {
         g.track(&input(3, Moved, 232.), 0.3, true);
         assert_eq!(g.motion(), Vec2::new(10., 0.));
         assert_eq!(g.track(&input(3, Ended, 232.), 0.3, true), None);
+    }
+
+    #[test]
+    fn both_end_positions_are_measured_once_in_either_order() {
+        for reverse in [false, true] {
+            for (x, expected) in [(235., 1.), (335., 0.5)] {
+                let mut g = OrbitTouches::default();
+                down(&mut g, 1.);
+                let mut events = [input(2, Ended, 135.), input(3, Ended, x)];
+                if reverse { events.reverse(); }
+                for event in events {
+                    assert_eq!(g.track(&event, 0.1, false), None);
+                }
+                g.finish_frame(&Touches::default());
+                assert_eq!(g.zoom_ratio(), expected);
+                assert_eq!(g.motion(), Vec2::ZERO);
+                g.begin_frame();
+                assert!(!g.looking());
+            }
+        }
     }
 
     #[test]
