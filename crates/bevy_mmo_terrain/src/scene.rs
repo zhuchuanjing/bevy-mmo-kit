@@ -498,7 +498,11 @@ pub fn spawn_props_with_batching(
         }
         let cutoff = b.cutoff.unwrap_or(DEFAULT_CUTOFF);
         let transparent = matches!(b.mode, Mode::Blend | Mode::Waterfall);
-        sight.include(&mesh, b, look);
+        if let Some(source) = &instance {
+            sight.defer(&mesh, source, crown);
+        } else {
+            sight.include(&mesh, b, look);
+        }
         if fixed { sources.static_mesh(b, &mesh); }
         let static_prop = batch_static && fixed && instance.as_ref().is_none_or(|i| i.prototype.is_none());
         let rebuild = encoder.as_mut().filter(|_| fixed).map(|encoder| {

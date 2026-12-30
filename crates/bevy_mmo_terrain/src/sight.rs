@@ -1,9 +1,32 @@
 //! 从实际绘制的静态三角面建立镜头索引。门板仍使用原来的动态探针，
 //! 不把水面、粒子、地表草簇和未引用的顶点当成墙。
+use crate::scenery::pages::Instance;
+use std::{collections::HashMap, sync::Mutex};
 use bevy::{mesh::VertexAttributeValues, prelude::*};
 
 #[derive(Resource, Default)]
 pub struct Sight {
+    direct: Triangles,
+    pieces: Vec<Piece>,
+    tree: Vec<Node>,
+    cache: Mutex<Nearby>,
+}
+
+struct Piece {
+    lo: Vec3,
+    hi: Vec3,
+    leaf: bool,
+    source: Instance,
+}
+
+#[derive(Default)]
+struct Nearby {
+    anchor: Option<Vec3>,
+    ready: HashMap<usize, Triangles>,
+}
+
+#[derive(Default)]
+struct Triangles {
     points: Vec<Vec3>,
     leaves: Vec<bool>,
     faces: Vec<[u32; 3]>,
@@ -18,6 +41,104 @@ struct Node {
 }
 
 impl Sight {
+    pub fn include(&mut self, mesh: &Mesh, batch: &crate::scene::Batch, look: &crate::scene::Look) {
+        self.direct.include(mesh, batch, look);
+    }
+
+    // 已有紧凑的世界坐标和共享拓扑。首帧只给每个物件登记一个精确包围盒。
+    pub(crate) fn defer(&mut self, mesh: &Mesh, source: &Instance, leaf: bool) {
+        let Some(VertexAttributeValues::Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { unreachable!() };
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        for &point in points {
+            let p = Vec3::from_array(point);
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        self.pieces.push(Piece { lo, hi, leaf, source: source.clone() });
+    }
+
+    pub fn finish(&mut self) {
+        self.direct.finish();
+        self.tree.clear();
+        *self.cache.get_mut().unwrap() = Nearby::default();
+        if !self.pieces.is_empty() {
+            self.partition(0, self.pieces.len());
+        }
+    }
+
+    fn partition(&mut self, start: usize, end: usize) {
+        let rows = &mut self.pieces[start..end];
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = -lo;
+        for part in rows.iter() {
+            lo = lo.min(part.lo);
+            hi = hi.max(part.hi);
+        }
+        let index = self.tree.len();
+        self.tree.push(Node { lo, hi, end: 0, faces: start..end });
+        if rows.len() > 8 {
+            let axis = (hi - lo).max_position();
+            let mid = rows.len() / 2;
+            let key = |p: &Piece| p.lo[axis] + p.hi[axis];
+            rows.select_nth_unstable_by(mid, |a, b| key(a).total_cmp(&key(b)));
+            self.tree[index].faces = 0..0;
+            self.partition(start, start + mid);
+            self.partition(start + mid, end);
+        }
+        self.tree[index].end = self.tree.len();
+    }
+
+    /// 粗筛只排除不可能相交的物件，仍以原三角面和完整镜头通道判距。
+    pub fn clearance(&self, center: Vec3, eye: Vec3) -> f32 {
+        let mut result = self.direct.clearance(center, eye);
+        if self.tree.is_empty() || result == 0. || center.distance_squared(eye) < 0.001 * 0.001 {
+            return result;
+        }
+        let distance = center.distance(eye);
+        // 正交的左右和上下外扩量之和覆盖整个渐扩通道，留出浮点舍入余量。
+        let margin = Vec3::splat(0.18 + 0.125 * distance);
+        let lower = center.min(eye) - margin;
+        let upper = center.max(eye) + margin;
+        let misses = |lo: Vec3, hi: Vec3| hi.cmplt(lower).any() || lo.cmpgt(upper).any();
+        let mut cache = self.cache.lock().unwrap();
+        // 跟随目标跨区时丢弃远处的细索引。原始分块仍与渲染侧共享。
+        if cache.anchor.is_none_or(|p| p.distance_squared(center) >= 16.*16.) {
+            cache.ready.retain(|&id, _| {
+                let piece = &self.pieces[id];
+                center.clamp(piece.lo, piece.hi).distance_squared(center) <= 56.*56.
+            });
+            cache.anchor = Some(center);
+        }
+        let mut at = 0;
+        while let Some(node) = self.tree.get(at) {
+            if misses(node.lo, node.hi) {
+                at = node.end;
+                continue;
+            }
+            at += 1;
+            for id in node.faces.clone() {
+                let part = &self.pieces[id];
+                if misses(part.lo, part.hi) { continue; }
+                let local = cache.ready.entry(id).or_insert_with(|| {
+                    let (points, indices) = part.source.world_geometry();
+                    let mut local = Triangles {
+                        leaves: vec![part.leaf; points.len()],
+                        points: points.into_iter().map(Vec3::from_array).collect(),
+                        faces: indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+                        nodes: Vec::new(),
+                    };
+                    local.finish();
+                    local
+                });
+                result = result.min(local.clearance(center, eye));
+            }
+        }
+        result
+    }
+}
+
+impl Triangles {
     /// 装载静态地物时复用已解码的网格。
     pub fn include(&mut self, mesh: &Mesh, batch: &crate::scene::Batch, look: &crate::scene::Look) {
         use crate::scene::Mode;
@@ -163,8 +284,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closest_eave_blocks_both_sides_and_misses_empty_corners() {
+    fn lazy_sight_keeps_world_positions_and_evicts_after_teleport() {
+        let mut bytes = b"MSP1".to_vec();
+        for n in [32u32, 1, 1] { bytes.extend(n.to_le_bytes()); }
+        bytes.extend([0; 32]);
+        bytes.extend(42u32.to_le_bytes());
+        bytes.extend(6u32.to_le_bytes());
+        bytes.extend([0,0,1,0,2,0]);
+        for i in 0..32 {
+            for n in [3u32,0,0,0,1,20,3] { bytes.extend(n.to_le_bytes()); }
+            for v in [i as f32 * 12. - 1., -1., 2., 1.] { bytes.extend(v.to_le_bytes()); }
+            bytes.extend([0;56]);
+            for n in [0u16,0,0, 2,0,0, 1,2,0] { bytes.extend(n.to_le_bytes()); }
+        }
+        let mut stream = crate::scenery::pages::Reader::new(&bytes, 32).unwrap();
         let mut scene = Sight::default();
+        for i in 0..32 {
+            let (mesh, row) = stream.read(3,3,true,true).unwrap();
+            scene.defer(&mesh, &row.unwrap(), i == 1);
+        }
+        stream.finish().unwrap();
+        scene.finish();
+        assert!(scene.cache.lock().unwrap().ready.is_empty());
+        for i in [0,1,31,0] {
+            let p = Vec3::X * (12. * i as f32);
+            let d = scene.clearance(p, p + Vec3::Z * 5.);
+            assert!((d - if i == 1 { 5. } else { 1.76 }).abs() < 0.0001);
+            assert_eq!(scene.cache.lock().unwrap().ready.len(), if i == 1 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn closest_eave_blocks_both_sides_and_misses_empty_corners() {
+        let mut scene = Triangles::default();
         // 故意逆序，与从玩家向外的方向相反。第一个节点跨过射线但三角面本身不相交。
         for z in (1..=32).rev() {
             let id = scene.points.len() as u32;
@@ -183,7 +335,7 @@ mod tests {
 
     #[test]
     fn thin_post_hits_the_edge_of_the_camera_corridor() {
-        let mut scene = Sight::default();
+        let mut scene = Triangles::default();
         scene.points = vec![Vec3::new(0.19, -1., 4.), Vec3::new(0.2, 0., 4.), Vec3::new(0.19, 1., 4.)];
         scene.faces.push([0, 1, 2]);
         scene.leaves.resize(scene.points.len(), false);

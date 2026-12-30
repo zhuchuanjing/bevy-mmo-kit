@@ -56,11 +56,12 @@ pub struct Reader<'a> {
     prototypes: HashMap<usize, usize>,
 }
 
+#[derive(Clone)]
 pub struct Instance {
     pub(crate) page: Page,
     offset: usize,
     head: Box<[u8]>,
-    xyz: Box<[u8]>,
+    xyz: Arc<[u8]>,
     faces: Arc<[u8]>,
     pub(crate) prototype: Option<(usize, Vec3)>,
 }
@@ -159,39 +160,7 @@ impl<'a> Reader<'a> {
             ));
         }
         let xyz = take(bytes, n.checked_mul(size).ok_or("地物坐标长度越界")?)?;
-        let f = |p: &[u8]| f32::from_le_bytes(p[..4].try_into().unwrap());
-        let origin = [f(&head[8..]), f(&head[12..]), f(&head[16..])];
-        let step = f(&head[20..]);
-        let positions: Vec<[f32; 3]> = xyz
-            .chunks_exact(size)
-            .map(|row| {
-                std::array::from_fn(|i| {
-                    if size == 6 {
-                        origin[i] + u16::from_le_bytes([row[i * 2], row[i * 2 + 1]]) as f32 * step
-                    } else {
-                        f(&row[i * 4..])
-                    }
-                })
-            })
-            .collect();
-        if !positions.iter().flatten().all(|v| v.is_finite()) {
-            return Err("地物位置非有限值".into());
-        }
-        let mut ids = Vec::with_capacity(indices);
-        for face in faces.chunks_exact(3 * width) {
-            for i in [0, 2, 1] {
-                let row = &face[i * width..];
-                let id = if width == 2 {
-                    u16::from_le_bytes([row[0], row[1]]) as u32
-                } else {
-                    u32::from_le_bytes(row[..4].try_into().unwrap())
-                };
-                if id as usize >= n {
-                    return Err(format!("地物索引 {id} 超过顶点数 {n}"));
-                }
-                ids.push(id);
-            }
-        }
+        let (positions, ids) = geometry(head, xyz, &faces, size, width)?;
         // 组号只在当前主包内有效，同一帧的新旧场景不能复用不同的网格。
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let prototype = (translated && group != 0).then(|| {
@@ -223,7 +192,65 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn geometry(
+    head: &[u8],
+    xyz: &[u8],
+    faces: &[u8],
+    size: usize,
+    width: usize,
+) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
+    let n = xyz.len() / size;
+    let indices = faces.len() / width;
+    let f = |p: &[u8]| f32::from_le_bytes(p[..4].try_into().unwrap());
+    let origin = [f(&head[8..]), f(&head[12..]), f(&head[16..])];
+    let step = f(&head[20..]);
+    let positions: Vec<[f32; 3]> = xyz
+        .chunks_exact(size)
+        .map(|row| {
+            std::array::from_fn(|i| {
+                if size == 6 {
+                    origin[i] + u16::from_le_bytes([row[i * 2], row[i * 2 + 1]]) as f32 * step
+                } else {
+                    f(&row[i * 4..])
+                }
+            })
+        })
+        .collect();
+    if !positions.iter().flatten().all(|v| v.is_finite()) {
+        return Err("地物位置非有限值".into());
+    }
+    let mut ids = Vec::with_capacity(indices);
+    for face in faces.chunks_exact(3 * width) {
+        for i in [0, 2, 1] {
+            let row = &face[i * width..];
+            let id = if width == 2 {
+                u16::from_le_bytes([row[0], row[1]]) as u32
+            } else {
+                u32::from_le_bytes(row[..4].try_into().unwrap())
+            };
+            if id as usize >= n {
+                return Err(format!("地物索引 {id} 超过顶点数 {n}"));
+            }
+            ids.push(id);
+        }
+    }
+    Ok((positions, ids))
+}
+
 impl Instance {
+    /// 射线检测只读取已经验证的世界坐标与索引，不依赖外观页或实例局部变换。
+    pub(crate) fn world_geometry(&self) -> (Vec<[f32; 3]>, Vec<u32>) {
+        let (_, stride, width) = layout(&self.head).unwrap();
+        geometry(
+            &self.head,
+            &self.xyz,
+            &self.faces,
+            if stride == STRIDE { 6 } else { 12 },
+            width,
+        )
+        .expect("已核对的地物遮挡几何")
+    }
+
     pub fn page(&self) -> Page {
         self.page
     }
