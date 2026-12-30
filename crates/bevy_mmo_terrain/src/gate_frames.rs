@@ -291,7 +291,7 @@ impl Gates {
                 support.read(&geometry, 44)?;
             }
         }
-        strip::<36>(walls, doc.remove[0].read(&geometry, 36)?)?;
+        super::collision::strip_walls(walls, doc.remove[0].read(&geometry, 36)?)?;
         super::support_index::strip(surfaces, doc.remove[1].read(&geometry, 44)?)?;
         doc.geometry = geometry;
         Ok(doc)

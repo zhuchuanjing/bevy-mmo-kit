@@ -95,6 +95,47 @@ def supports(raw, cells, removed=b""):
     return header + b"".join(triangles) + b"".join(palette) + rows
 
 
+
+WALL = b"\xff\xff\xff\xffWAL1"
+
+
+def walls(raw, grid, removed=b""):
+    """离线构建四米墙面桶，原位匹配机关记录；保留每个桶中的三角形次序与浮点位。"""
+    from collections import Counter
+    w, h = grid
+    if not (0 < w <= 8192 and 0 < h <= 8192) or len(raw) % 36 or len(removed) % 36:
+        raise ValueError(f"墙面 {len(raw)} 字节，移除 {len(removed)} 字节，网格 {grid}")
+    take = Counter(removed[i:i+36] for i in range(0, len(removed), 36))
+    buckets = {}
+    for start in range(0, len(raw), 36):
+        tri = raw[start:start+36]
+        if take[tri]:
+            take[tri] -= 1
+            continue
+        points = struct.unpack("<9f", tri)
+        if not all(abs(c) <= 16384 for c in points):
+            raise ValueError(f"墙面偏移 {start} 坐标无效")
+        x, z = points[::3], points[2::3]
+        for u in range(math.floor(max(0, min(x))/4), math.floor(min(w/2, max(x))/4)+1):
+            for v in range(math.floor(max(-h/2, min(z))/4), math.floor(min(0, max(z))/4)+1):
+                buckets.setdefault((u, v), bytearray()).extend(tri)
+    if any(take.values()):
+        raise ValueError("场景和机关墙面版本不符")
+    out = bytearray(struct.pack("<8sHHI32s", WALL, w, h, len(buckets), sha256(removed).digest()))
+    for (u, v), data in sorted(buckets.items()):
+        verts = [p for p, in struct.iter_unpack("<12s", data)]
+        unique = dict.fromkeys(verts)
+        if len(unique) <= 256 and len(unique)*12 + len(verts) < len(data):
+            ids = {p: i for i, p in enumerate(unique)}
+            out.extend(struct.pack("<hhII", u, v, len(ids), len(verts)))
+            out.extend(b"".join(ids))
+            out.extend(bytes(ids[p] for p in verts))
+        else:
+            out.extend(struct.pack("<hhII", u, v, len(verts), 0))
+            out.extend(data)
+    return bytes(out)
+
+
 def _write(path, data):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         stream.write(data)
@@ -116,6 +157,8 @@ def packed_file(source: Path, cache: Path, grid, *, removed=b"") -> Path:
     try:
         if source.name == "height.bin":
             data = heights(raw, grid)
+        elif source.name == "walls.bin":
+            data = walls(raw, grid, removed)
         elif source.name == "surfaces.bin":
             data = supports(raw, math.prod(grid), removed)
         else:

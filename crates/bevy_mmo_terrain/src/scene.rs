@@ -780,7 +780,7 @@ impl<M: Material> StaticBatches<M> {
 // 仅存原始草根与贴坡采样，重建沿用原簇朝向、颜色与风相。
 fn grass_part(seeds: Vec<[f32;9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> (Mesh, BuildMesh) {
     let heights = std::cell::RefCell::new(Vec::with_capacity(seeds.len() * 4));
-    let mesh = grass::mesh(seeds.iter().copied(), min, size, shape, |p| {
+    let mesh = grass::build::<true>(seeds.iter().copied(), min, size, shape, |p| {
         let y = elevation(p);
         heights.borrow_mut().push(y);
         y

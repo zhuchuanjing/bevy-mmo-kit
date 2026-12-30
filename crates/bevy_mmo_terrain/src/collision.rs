@@ -55,6 +55,63 @@ pub struct Models {
     decks: HashMap<IVec2, f32>,
 }
 
+const WALL: &[u8; 8] = b"\xff\xff\xff\xffWAL1";
+
+pub(super) fn strip_walls(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    if !data.starts_with(WALL) {
+        return super::gate_frames::strip::<36>(data, removed);
+    }
+    if data.get(16..48) != Some(&Sha256::digest(removed)[..]) {
+        return Err(io::Error::other("墙面桶和机关移除记录不符"));
+    }
+    Ok(())
+}
+
+fn wall_buckets(raw: &[u8], w: usize, h: usize) -> io::Result<HashMap<IVec2, Bucket>> {
+    let bad = || io::Error::other(format!("walls.bin 墙面桶无效，尺寸 {w}×{h}，长度 {}", raw.len()));
+    let mut bytes = raw.get(8..).ok_or_else(bad)?;
+    fn take<'a>(src: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (data, rest) = src.split_at_checked(n)?;
+        *src = rest;
+        Some(data)
+    }
+    let pair = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
+    let count = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+    let header = take(&mut bytes, 40).ok_or_else(bad)?;
+    let n = count(&header[4..]);
+    if pair(header) as usize != w || pair(&header[2..]) as usize != h || n > bytes.len() / 27 {
+        return Err(bad());
+    }
+    let mut walls = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let row = take(&mut bytes, 12).ok_or_else(bad)?;
+        let cell = IVec2::new(pair(row) as i16 as i32, pair(&row[2..]) as i16 as i32);
+        let len = count(&row[4..]);
+        let size = count(&row[8..]);
+        if !(0..=(w / 8) as i32).contains(&cell.x) || !(-(h.div_ceil(8) as i32)..=0).contains(&cell.y)
+            || len == 0 || (if size == 0 { len % 3 != 0 } else { size % 3 != 0 || len > 256 }) {
+            return Err(bad());
+        }
+        let points = take(&mut bytes, len.checked_mul(12).ok_or_else(bad)?).ok_or_else(bad)?;
+        let ids = take(&mut bytes, size).ok_or_else(bad)?;
+        if ids.iter().any(|&id| id as usize >= len) {
+            return Err(bad());
+        }
+        let mut vertices = Vec::with_capacity(len);
+        for p in points.chunks_exact(12) {
+            let v = std::array::from_fn(|i| f32::from_le_bytes(p[4*i..4*i+4].try_into().unwrap()));
+            if !v.iter().all(|c| c.abs() <= 16384.) { return Err(bad()); }
+            vertices.push(v);
+        }
+        if walls.insert(cell, Bucket { vertices, ids: ids.to_vec() }).is_some() {
+            return Err(bad());
+        }
+    }
+    if !bytes.is_empty() { return Err(bad()); }
+    Ok(walls)
+}
+
 impl Models {
     pub fn add_layer(&mut self, layer: &Self) -> io::Result<()> {
         for (to, from) in [(&mut self.walls, &layer.walls), (&mut self.triangles, &layer.triangles)] {
@@ -98,10 +155,15 @@ impl Models {
     }
 
     pub fn read(raw: &[u8], surfaces: &[u8], [w, h]: [usize; 2]) -> io::Result<Self> {
-        if raw.len() % 36 != 0 || w == 0 || h == 0 {
+        let indexed = raw.starts_with(WALL);
+        if (!indexed && raw.len() % 36 != 0) || w == 0 || h == 0 {
             return Err(io::Error::other("walls.bin 碰撞三角面长度或地图尺寸错误"));
         }
         let mut result = Self::default();
+        let raw = if indexed {
+            result.walls = wall_buckets(raw, w, h)?;
+            &[][..]
+        } else { raw };
         for record in raw.chunks_exact(36) {
             let mut words = record.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap()));
             let tri: [Vec3; 3] = std::array::from_fn(|_| Vec3::new(words.next().unwrap(), words.next().unwrap(), words.next().unwrap()));
@@ -144,7 +206,10 @@ impl Models {
             }
             Ok(())
         })?;
-        for bucket in result.walls.values_mut().chain(result.triangles.values_mut()) { bucket.pack(); }
+        if !indexed {
+            for bucket in result.walls.values_mut() { bucket.pack(); }
+        }
+        for bucket in result.triangles.values_mut() { bucket.pack(); }
         Ok(result)
     }
 
@@ -360,6 +425,27 @@ impl Blocking {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wall_index_preserves_order_and_checks_gate_and_lengths() {
+        use sha2::{Digest, Sha256};
+        let mut data = WALL.to_vec();
+        data.extend([16, 0, 16, 0, 1, 0, 0, 0]);
+        let remove = vec![1;36];
+        data.extend(Sha256::digest(&remove));
+        data.extend([0,0,255,255, 3,0,0,0, 6,0,0,0]);
+        let v = [[0f32,1.,-1.],[0.,0.,-1.],[1.,0.,-1.]];
+        for x in v.into_iter().flatten() { data.extend(x.to_le_bytes()); }
+        data.extend([0,1,2,2,1,0]);
+        strip_walls(&mut data, &remove).unwrap();
+        assert!(strip_walls(&mut data, &[]).is_err());
+        let buckets = wall_buckets(&data, 16, 16).unwrap();
+        assert_eq!(&*buckets[&IVec2::new(0,-1)].expanded(), &[v[0],v[1],v[2],v[2],v[1],v[0]]);
+        assert!(wall_buckets(&data, 15, 16).is_err());
+        for i in 0..data.len() { assert!(wall_buckets(&data[..i], 16, 16).is_err()); }
+        *data.last_mut().unwrap() = 3;
+        assert!(wall_buckets(&data, 16, 16).is_err());
+    }
+
     #[test]
     fn sight_respects_directed_portals_without_changing_player_grid() {
         let raw = vec![2, 0, 0, 0, 1, 0, 1, 0, 7 | 16, 3, 7, 3];

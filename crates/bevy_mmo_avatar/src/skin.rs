@@ -47,6 +47,7 @@ pub struct Track {
 #[derive(Deserialize)]
 pub struct Clip {
     pub duration: f32,
+    #[serde(deserialize_with = "crate::tracks::read")]
     pub tracks: Vec<Track>,
 }
 pub fn keys<const N: usize>(v: &[[f32; N]], t: f32) -> Option<([f32; N], [f32; N], f32)> {

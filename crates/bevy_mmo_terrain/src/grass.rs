@@ -281,6 +281,11 @@ pub enum Shape {
 
 /// 每簇沿用场景位置、半宽方向、高度和颜色。高度查询接收 Bevy 世界坐标。
 pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> Mesh {
+    build::<false>(stems, min, size, shape, elevation)
+}
+
+// 分区首遍只需要精确的顶点位置和贴坡高度。其余属性在该区真正进入视野时生成。
+pub(super) fn build<const BOUNDS: bool>(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> Mesh {
     let count = stems.len();
     let billboard = shape == Shape::Billboard;
     let tuft = shape == Shape::Tuft;
@@ -293,11 +298,11 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
             8
         };
     let mut pos = Vec::with_capacity(n);
-    let mut normals = Vec::with_capacity(n);
+    let mut normals = Vec::with_capacity(if BOUNDS { 0 } else { n });
     let mut uv = Vec::with_capacity(n);
-    let mut roots = Vec::with_capacity(n);
-    let mut colors = Vec::with_capacity(n);
-    let mut indices = Vec::with_capacity(count * if tuft { 24 } else { 12 });
+    let mut roots = Vec::with_capacity(if BOUNDS { 0 } else { n });
+    let mut colors = Vec::with_capacity(if BOUNDS { 0 } else { n });
+    let mut indices = Vec::with_capacity(if BOUNDS { 0 } else { count } * if tuft { 24 } else { 12 });
     for [x, y, z, dx, dz, h, r, g, b] in stems {
         let first = pos.len();
         let stem = Vec3::new(x, y, z);
@@ -312,11 +317,11 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
             let normal = Vec3::new(elevation(stem - Vec3::X * 0.15) - elevation(stem + Vec3::X * 0.15), 0.3, elevation(stem - Vec3::Z * 0.15) - elevation(stem + Vec3::Z * 0.15))
                 .normalize();
             pos.extend([stem - d, stem + d, top + d, top - d].map(|p| p.to_array()));
-            normals.extend([normal.to_array(); 4]);
+            if !BOUNDS { normals.extend([normal.to_array(); 4]); }
             uv.extend([[0., 1.], [1., 1.], [1., 0.], [0., 0.]]);
-            roots.extend([root; 4]);
-            colors.extend([[r, g, b, 1.]; 4]);
-            indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+            if !BOUNDS { roots.extend([root; 4]); }
+            if !BOUNDS { colors.extend([[r, g, b, 1.]; 4]); }
+            if !BOUNDS { indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]); }
             continue;
         }
         for dir in [Vec3::new(dx, 0., dz), Vec3::new(-dz, 0., dx)] {
@@ -343,21 +348,21 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
                         let edge = dir * (sign * width);
                         let p = if row == 0 { if sign < 0. { left } else { right } } else { stem + edge + Vec3::Y * (h * t) + arc * (t * t) };
                         pos.push(p.to_array());
-                        normals.push((up.lerp(Vec3::Y, t) + spread * sign + across * (t * 0.36)).normalize().to_array());
+                        if !BOUNDS { normals.push((up.lerp(Vec3::Y, t) + spread * sign + across * (t * 0.36)).normalize().to_array()); }
                         uv.push([0.5 + sign * 0.5, 1. - t]);
-                        roots.push(root);
-                        colors.push([r, g, b, 0.]);
+                        if !BOUNDS { roots.push(root); }
+                        if !BOUNDS { colors.push([r, g, b, 0.]); }
                     }
                 }
-                indices.extend([i, i + 1, i + 3, i, i + 3, i + 2, i + 2, i + 3, i + 5, i + 2, i + 5, i + 4]);
+                if !BOUNDS { indices.extend([i, i + 1, i + 3, i, i + 3, i + 2, i + 2, i + 3, i + 5, i + 2, i + 5, i + 4]); }
                 continue;
             }
-            normals.extend([up - spread, up + spread, Vec3::Y + spread, Vec3::Y - spread].map(|v| v.normalize().to_array()));
+            if !BOUNDS { normals.extend([up - spread, up + spread, Vec3::Y + spread, Vec3::Y - spread].map(|v| v.normalize().to_array())); }
             pos.extend([left, right, top + dir, top - dir].map(|p| p.to_array()));
             uv.extend([[0., 1.], [1., 1.], [1., 0.], [0., 0.]]);
-            roots.extend([root; 4]);
-            colors.extend([[r, g, b, 1.]; 4]);
-            indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+            if !BOUNDS { roots.extend([root; 4]); }
+            if !BOUNDS { colors.extend([[r, g, b, 1.]; 4]); }
+            if !BOUNDS { indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]); }
         }
         // 与顶点着色器使用相同的根部坐标。把固定的倾斜、色调和铺贴在装配时算一次。
         // 顶点色的 W 留给阵风初始相位，纹理的透明裁切仍沿用原素材。
@@ -377,16 +382,18 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
                 p.y -= 0.065 * uv[i][1];
                 uv[i][0] = uv[i][0] * (2.12 + 0.43 * lean.x) + 0.43 * lean.y;
             }
+            pos[i] = p.to_array();
+            if BOUNDS { continue; }
             let leaf = Vec3::new(0.73, 0.89, 1.16).lerp(Vec3::new(1.22, 1.12, 0.85), height);
             let light = (0.51 + 0.90 * height) * (1. + 0.15 * lean.y + 0.14 * meadow);
-            pos[i] = p.to_array();
             colors[i] = (Vec3::new(r, g, b) * leaf * pigment * light)
                 .extend(phase.rem_euclid(std::f32::consts::TAU)).to_array();
         }
     }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    if BOUNDS { return mesh; }
+    mesh.with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, roots)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
@@ -397,6 +404,20 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
 mod tests {
     use super::*;
     use bevy::render::render_resource::{AstcBlock, AstcChannel, Extent3d};
+
+    #[test]
+    fn bounds_pass_uses_the_same_positions_without_vertex_channels() {
+        let rows = [[3., 1., -2., 0.5, 0.2, 0.8, 0.6, 0.7, 0.4], [4., 2., -1., -0.1, 0.6, 0.4, 0.8, 0.6, 0.7]];
+        for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft] {
+            let y = |p: Vec3| p.x * 0.3 + p.z * 0.1;
+            let full = mesh(rows.into_iter(), Vec2::ZERO, Vec2::splat(5.), shape, y);
+            let bounds = build::<true>(rows.into_iter(), Vec2::ZERO, Vec2::splat(5.), shape, y);
+            assert_eq!(bounds.attributes().count(), 1);
+            assert!(bounds.indices().is_none());
+            assert_eq!(full.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().get_bytes(),
+                       bounds.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().get_bytes());
+        }
+    }
 
     #[test]
     fn tuft_bakes_static_root_pose_and_preserves_billboard_geometry() {
