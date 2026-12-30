@@ -277,6 +277,8 @@ pub enum Shape {
     Billboard,
     Cross,
     Tuft,
+    /// 保留宽叶的草根与叶尖，省去中间一排顶点。
+    CompactTuft,
 }
 
 /// 每簇沿用场景位置、半宽方向、高度和颜色。高度查询接收 Bevy 世界坐标。
@@ -288,11 +290,12 @@ pub fn mesh(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec
 pub(super) fn build<const BOUNDS: bool>(stems: impl ExactSizeIterator<Item = [f32; 9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> Mesh {
     let count = stems.len();
     let billboard = shape == Shape::Billboard;
-    let tuft = shape == Shape::Tuft;
+    let compact = shape == Shape::CompactTuft;
+    let tuft = compact || shape == Shape::Tuft;
     let n = count
         * if billboard {
             4
-        } else if tuft {
+        } else if tuft && !compact {
             12
         } else {
             8
@@ -302,7 +305,7 @@ pub(super) fn build<const BOUNDS: bool>(stems: impl ExactSizeIterator<Item = [f3
     let mut uv = Vec::with_capacity(n);
     let mut roots = Vec::with_capacity(if BOUNDS { 0 } else { n });
     let mut colors = Vec::with_capacity(if BOUNDS { 0 } else { n });
-    let mut indices = Vec::with_capacity(if BOUNDS { 0 } else { count } * if tuft { 24 } else { 12 });
+    let mut indices = Vec::with_capacity(if BOUNDS { 0 } else { count } * if tuft && !compact { 24 } else { 12 });
     for [x, y, z, dx, dz, h, r, g, b] in stems {
         let first = pos.len();
         let stem = Vec3::new(x, y, z);
@@ -344,7 +347,9 @@ pub(super) fn build<const BOUNDS: bool>(stems: impl ExactSizeIterator<Item = [f3
                 let across = Vec3::new(-base.z, 0., base.x);
                 let arc = across * h * 0.18;
                 for (row, (t, width)) in [(0., 0.72), (0.50, 0.96), (1., 1.04)].into_iter().enumerate() {
-                    for sign in [-1., 1.] {
+                    if compact && row == 1 { continue; }
+                    // 四面草的顶点顺序与交叉草一致，后续抽稀保留整丛。
+                    for sign in if compact && row == 2 { [1., -1.] } else { [-1., 1.] } {
                         let edge = dir * (sign * width);
                         let p = if row == 0 { if sign < 0. { left } else { right } } else { stem + edge + Vec3::Y * (h * t) + arc * (t * t) };
                         pos.push(p.to_array());
@@ -354,7 +359,9 @@ pub(super) fn build<const BOUNDS: bool>(stems: impl ExactSizeIterator<Item = [f3
                         if !BOUNDS { colors.push([r, g, b, 0.]); }
                     }
                 }
-                if !BOUNDS { indices.extend([i, i + 1, i + 3, i, i + 3, i + 2, i + 2, i + 3, i + 5, i + 2, i + 5, i + 4]); }
+                if !BOUNDS && compact {
+                    indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+                } else if !BOUNDS { indices.extend([i, i + 1, i + 3, i, i + 3, i + 2, i + 2, i + 3, i + 5, i + 2, i + 5, i + 4]); }
                 continue;
             }
             if !BOUNDS { normals.extend([up - spread, up + spread, Vec3::Y + spread, Vec3::Y - spread].map(|v| v.normalize().to_array())); }
@@ -408,7 +415,7 @@ mod tests {
     #[test]
     fn bounds_pass_uses_the_same_positions_without_vertex_channels() {
         let rows = [[3., 1., -2., 0.5, 0.2, 0.8, 0.6, 0.7, 0.4], [4., 2., -1., -0.1, 0.6, 0.4, 0.8, 0.6, 0.7]];
-        for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft] {
+        for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft, Shape::CompactTuft] {
             let y = |p: Vec3| p.x * 0.3 + p.z * 0.1;
             let full = mesh(rows.into_iter(), Vec2::ZERO, Vec2::splat(5.), shape, y);
             let bounds = build::<true>(rows.into_iter(), Vec2::ZERO, Vec2::splat(5.), shape, y);
@@ -417,6 +424,26 @@ mod tests {
             assert_eq!(full.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().get_bytes(),
                        bounds.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().get_bytes());
         }
+    }
+
+    #[test]
+    fn compact_tuft_keeps_tip_foot_attributes_and_winding() {
+        let make = |shape| mesh([[3., 0.9, -2., 0.5, -0.2, 0.8, 0.7, 0.9, 1.]].into_iter(),
+            Vec2::ZERO, Vec2::splat(100.), shape, |p| p.x*0.12);
+        let full = make(Shape::Tuft);
+        let compact = make(Shape::CompactTuft);
+        assert_eq!(full.indices().unwrap().len(), 24);
+        assert_eq!(compact.indices().unwrap().len(), 12);
+        let order = [0,1,5,4,6,7,11,10];
+        for (attr, values) in full.attributes() {
+            let source = values.get_bytes();
+            let target = compact.attribute(attr.id).unwrap().get_bytes();
+            let stride = source.len()/12;
+            for (i, j) in order.into_iter().enumerate() {
+                assert_eq!(&target[i*stride..(i+1)*stride], &source[j*stride..(j+1)*stride]);
+            }
+        }
+        assert!(compact.indices().unwrap().iter().map(|j| order[j]).eq([0,1,5,0,5,4,6,7,11,6,11,10]));
     }
 
     #[test]

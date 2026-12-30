@@ -832,7 +832,7 @@ fn grass_page(row: &[u8], count: usize, shape: Shape, min: Vec2, size: Vec2,
     let point = |i| Vec3::new(f32::from_bits(word(i)), f32::from_bits(word(i+4)), f32::from_bits(word(i+8)));
     let (lo, hi) = (point(44), point(56));
     assert!(lo.is_finite() && hi.is_finite() && lo.cmple(hi).all(), "草簇分区包围盒无效");
-    let vertices = count * match shape { Shape::Billboard => 4, Shape::Tuft => 12, Shape::Cross => 8 };
+    let vertices = count * match shape { Shape::Billboard => 4, Shape::Tuft => 12, Shape::Cross | Shape::CompactTuft => 8 };
     let build = BuildMesh::Stems(page, Box::new(move |data| {
         let rows = data[offset..end].chunks_exact(36).map(|row| {
             std::array::from_fn(|i| f32::from_le_bytes(row[i*4..i*4+4].try_into().unwrap()))
@@ -1145,7 +1145,7 @@ mod tests {
         let mut row = vec![0; 32];
         row.extend([72u32, 36, 1].into_iter().flat_map(u32::to_le_bytes));
         row.extend([0_f32, -1., -8., 8., 8., 0.].into_iter().flat_map(f32::to_le_bytes));
-        for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft] {
+        for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft, Shape::CompactTuft] {
             let (Geometry::Deferred { parts, .. }, bounds) = grass_page(&row, 1, shape, Vec2::ZERO, size, heights.clone(), [2,2]) else { panic!() };
             let block = LandscapeChunk { bounds, parts, compact_colors: false };
             let pages = Pages::from([(block.pages().next().unwrap(), data.clone())]);

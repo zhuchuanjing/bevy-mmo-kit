@@ -117,11 +117,16 @@ fn sun(mut commands: Commands, lights: Query<(Entity, Option<&RenderLayers>), Ad
     }
 }
 
+/// 在创建场景前按设备能力选择。使用同一图形后端的高配设备保留完整树冠。
+#[derive(Resource)]
+pub struct CompactVegetation;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Ground,
     Prop,
     Crown,
+    CompactCrown,
     Grass,
     Actor,
 }
@@ -138,6 +143,7 @@ impl Kind {
             Self::Ground => [42., 92.],
             Self::Prop => [38., 85.],
             Self::Crown => [32., 76.],
+            Self::CompactCrown => [20., 48.],
             Self::Grass => [24., 54.],
             Self::Actor => [26., 52.],
         }
@@ -212,6 +218,7 @@ enum DetailSource {
 
 fn prepare(
     mut commands: Commands,
+    compact: Option<Res<CompactVegetation>>,
     meshes: Res<Assets<Mesh>>,
     mut shared: Local<HashMap<(Kind, AssetId<Mesh>), Weak<Levels>>>,
     parents: Query<&ChildOf>,
@@ -247,7 +254,7 @@ fn prepare(
                 if range && unlit {
                     continue;
                 }
-                if range { Kind::Grass } else { Kind::Crown }
+                if range { Kind::Grass } else if compact.is_some() { Kind::CompactCrown } else { Kind::Crown }
             } else if surface.is_some() && !unlit {
                 Kind::Prop
             } else {
@@ -504,6 +511,8 @@ mod tests {
 
     #[test]
     fn grass_load_reduction_keeps_near_grass_and_other_mesh_ranges() {
+        assert_eq!(Kind::CompactCrown.ranges(false), [20., 48.]);
+        assert_eq!(Kind::Crown.ranges(false), [32., 76.]);
         let normal = Kind::Grass.ranges(false);
         let reduced = Kind::Grass.ranges(true);
         assert_eq!(tier(2, 7_f32.powi(2), reduced), 0);

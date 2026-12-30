@@ -64,17 +64,19 @@ pub(super) fn levels(mesh: &Mesh, kind: Kind, extent: f32) -> [Option<Mesh>; 2] 
                 let Some(Values::Float32x2(roots)) = mesh.attribute(Mesh::ATTRIBUTE_UV_1) else { return None };
                 grass(&original, roots, far, COMPACT_GEOMETRY)
             }
-            Kind::Actor | Kind::Prop | Kind::Crown => {
+            Kind::Actor | Kind::Prop | Kind::Crown | Kind::CompactCrown => {
                 if original.len() < 96 || extent <= 0. {
                     return None;
                 }
                 // 二次误差按包围盒归一化。限制大合批中的绝对误差，避免远景屋檐明显变形。
                 let error = match kind {
                     Kind::Actor => 0.009,
-                    Kind::Crown => 0.08,
+                    Kind::Crown | Kind::CompactCrown => 0.08,
                     _ => 0.035,
                 };
-                let (error, percent) = (error * if far { 2.5 } else { 1. }, if far { 35 } else { 65 });
+                let error = error * if far { 2.5 } else { 1. };
+                let targets = if kind == Kind::CompactCrown { [50, 25] } else { [65, 35] };
+                let percent = targets[usize::from(far)];
                 let mut out = vec![0; original.len()];
                 let target = original.len() / 3 * percent / 100 * 3;
                 let n = meshopt_rs::simplify::simplify(&mut out, &original, pos, target, error / extent);
