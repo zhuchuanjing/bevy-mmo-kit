@@ -32,6 +32,37 @@ impl LastViews {
     }
 }
 
+// 阴影只需覆盖镜头内、最外级联以内的接收点。沿光线移动投影物的包围盒，
+// 对每个裁剪面求可能相交的时间区间。区间没有交集才剔除，保留镜头外的投影物。
+struct ShadowSweep([(Vec4, f32); 6]);
+
+impl ShadowSweep {
+    fn new(frustum: &bevy::camera::primitives::Frustum, camera: &Transform, sun: Vec3, distance: f32) -> Self {
+        let mut planes = frustum.half_spaces.map(|plane| plane.normal_d());
+        let back = *camera.back();
+        planes[5] = back.extend(distance - back.dot(camera.translation));
+        Self(planes.map(|plane| (plane, plane.truncate().dot(sun))))
+    }
+
+    fn intersects(&self, bounds: &Aabb) -> bool {
+        let mut start = 0.0_f32;
+        let mut end = f32::INFINITY;
+        for &(plane, speed) in &self.0 {
+            let farthest = plane.dot(bounds.center.extend(1.))
+                + plane.truncate().abs().dot(bounds.half_extents.into());
+            if speed > 0. {
+                end = end.min(farthest / speed);
+            } else if speed < 0. {
+                start = start.max(farthest / speed);
+            } else if farthest < 0. {
+                return false;
+            }
+            if start > end { return false; }
+        }
+        true
+    }
+}
+
 pub(super) fn update(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -68,11 +99,9 @@ pub(super) fn update(
     last.shadows.extend(shadows());
     let views: Vec<_> = views().map(|(_, transform, projection, _)| {
         let frustum = projection.compute_frustum(&GlobalTransform::from(*transform));
-        let spread = match projection {
-            Projection::Perspective(p) => (1. + (p.fov * 0.5).tan().powi(2) * (1. + p.aspect_ratio.powi(2))).sqrt(),
-            _ => f32::INFINITY,
-        };
-        (transform.translation, frustum, spread)
+        let sweeps: Vec<_> = last.shadows.iter().map(|&(sun, distance)|
+            ShadowSweep::new(&frustum, transform, sun, distance)).collect();
+        (transform.translation, frustum, sweeps)
     }).collect();
     last.waiting.clear();
     let mut wanted = HashSet::new();
@@ -84,7 +113,7 @@ pub(super) fn update(
         let center = Vec3::from(bounds.center);
         let half = Vec3::from(bounds.half_extents);
         let expanded = Aabb { center: bounds.center, half_extents: bounds.half_extents + pad };
-        let needed = views.iter().any(|(eye, frustum, spread)| {
+        let needed = views.iter().any(|(eye, frustum, sweeps)| {
             let delta = center - *eye;
             if let Some(range) = range {
                 // 草簇由 Bevy 按包围盒中心判断距离，保留整圈，转身时无需重新装配。
@@ -95,11 +124,7 @@ pub(super) fn update(
                 || frustum.intersects_obb(&expanded, &Affine3A::IDENTITY, true, false) {
                 return true;
             }
-            // 太阳侧的遮挡物可能在镜头之外。保留覆盖最外级联的投影走廊。
-            last.shadows.iter().any(|&(sun, distance)| {
-                let offset = delta - sun * delta.dot(sun).max(0.);
-                offset.length_squared() <= (distance * spread * 2. + half.length() + pad).powi(2)
-            })
+            sweeps.iter().any(|sweep| sweep.intersects(&expanded))
         });
         if needed {
             wanted.extend(chunk.pages());
@@ -187,6 +212,27 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut 
 mod tests {
     use super::*;
     use crate::{scene::spawn_terrain_chunks, view::MainCamera};
+
+    #[test]
+    fn directional_shadows_only_keep_casters_that_can_reach_visible_receivers() {
+        let camera = Transform::from_xyz(45., 4., 70.);
+        let frustum = Projection::Perspective(PerspectiveProjection {
+            fov: 65_f32.to_radians(), aspect_ratio: 16./9., far: 1000., ..default()
+        }).compute_frustum(&GlobalTransform::from(camera));
+        let sun = Vec3::new(1., 1., 0.).normalize();
+        let sweep = ShadowSweep::new(&frustum, &camera, sun, 150.);
+        let bounds = |offset: Vec3| Aabb {
+            center: (camera.translation + offset).into(), half_extents: Vec3::splat(2.).into()
+        };
+        // 屏外高处的物体仍可能投到正前方，反方向及级联以外的物体不会。
+        let caster = bounds(Vec3::NEG_Z * 20. + sun * 200.);
+        assert!(!frustum.intersects_obb_identity(&caster));
+        assert!(sweep.intersects(&caster));
+        assert!(!sweep.intersects(&bounds(Vec3::NEG_Z * 20. - sun * 200.)));
+        assert!(!sweep.intersects(&bounds(Vec3::NEG_Z * 160.)));
+        assert!(!sweep.intersects(&bounds(Vec3::Z * 180.)));
+        assert!(sweep.intersects(&bounds(Vec3::new(160., 0., -151.))));
+    }
 
     #[test]
     fn travel_releases_lods_and_rebuilds_visible_tiles_including_reflections() {
