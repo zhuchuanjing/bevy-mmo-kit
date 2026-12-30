@@ -1,11 +1,13 @@
 //! 只管理显式登记的静态世界坐标网格。地形高度、寻路、屋顶和镜头遮挡均独立于网格。
 use super::{Detail, geometry};
-use crate::scene::LandscapeChunk;
+use crate::{scene::LandscapeChunk, scenery::pages::{Page, PageLoader, Pages, Streaming}};
+use std::collections::{HashMap, HashSet};
 use bevy::{
     camera::{primitives::Aabb, visibility::{RenderLayers, VisibilityRange}},
     light::{CascadeShadowConfig, NotShadowCaster},
     math::Affine3A,
     prelude::*,
+    tasks::{block_on, poll_once, Task},
 };
 
 // 在可见范围前再多准备一段。回收带比预取带宽，玩家在边界折返无需重复建模。
@@ -14,8 +16,20 @@ const RELEASE: f32 = 56.;
 
 #[derive(Default)]
 pub(super) struct LastViews {
+    pages: Pages,
+    requests: HashMap<Page, Task<Result<Vec<u8>, String>>>,
+    failures: HashMap<Page, (u8, String)>,
+    waiting: Vec<Entity>,
+    instances: HashMap<usize, Handle<Mesh>>,
     cameras: Vec<(Transform, Mat4)>,
     shadows: Vec<(Vec3, f32)>,
+}
+
+impl LastViews {
+    fn report(&self, status: &mut Streaming) {
+        status.pending = self.waiting.len();
+        status.error = self.failures.values().find(|(attempt, _)| *attempt >= 3).map(|(_, error)| error.clone());
+    }
 }
 
 pub(super) fn update(
@@ -25,15 +39,27 @@ pub(super) fn update(
     suns: Query<(&DirectionalLight, &Transform, &CascadeShadowConfig)>,
     mut last: Local<LastViews>,
     added: Query<(), Added<LandscapeChunk>>,
+    mut removed: RemovedComponents<LandscapeChunk>,
+    loader: Option<Res<PageLoader>>,
+    mut status: ResMut<Streaming>,
     chunks: Query<(Entity, &LandscapeChunk, Has<Mesh3d>, Option<&VisibilityRange>, Option<&Detail>)>,
 ) {
+    let dropped = removed.read().count() > 0;
+    if chunks.is_empty() {
+        if dropped { *last = LastViews::default(); *status = Streaming::default(); }
+        return;
+    }
     let layers = RenderLayers::default();
     let views = || cameras.iter().filter(|(c, _, _, l)| c.is_active && l.is_none_or(|l| l.intersects(&layers)));
     let shadows = || suns.iter().filter(|(s, _, _)| s.shadow_maps_enabled).map(|(_, t, c)| {
         (*t.back(), c.bounds.last().copied().unwrap_or_default())
     });
     let keys = || views().map(|(_, t, p, _)| (*t, p.get_clip_from_view()));
-    if added.is_empty() && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
+    if !dropped && added.is_empty() && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows()) {
+        if !last.waiting.is_empty() {
+            assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
+            last.report(&mut status);
+        }
         return;
     }
     last.cameras.clear();
@@ -48,8 +74,9 @@ pub(super) fn update(
         };
         (transform.translation, frustum, spread)
     }).collect();
-    if views.is_empty() { return; }
-
+    last.waiting.clear();
+    let mut wanted = HashSet::new();
+    let mut instances = HashSet::new();
     let mut restore = Vec::new();
     for (entity, chunk, resident, range, detail) in &chunks {
         let pad = if resident { RELEASE } else { PREFETCH };
@@ -74,10 +101,14 @@ pub(super) fn update(
                 offset.length_squared() <= (distance * spread * 2. + half.length() + pad).powi(2)
             })
         });
-        if needed == resident { continue; }
         if needed {
-            restore.push((entity, chunk));
-        } else {
+            wanted.extend(chunk.pages());
+            if let Some((key, _)) = chunk.prototype() { instances.insert(key); }
+            if !resident {
+                let distance = views.iter().map(|(eye, _, _)| ((center - *eye).abs() - half).max(Vec3::ZERO).length_squared()).fold(f32::INFINITY, f32::min);
+                restore.push((distance, entity));
+            }
+        } else if resident {
             // 移除最后的强句柄，让 Bevy 同时回收 GPU 缓冲和未提交的中、远档顶点。
             if let Some(proxy) = detail.and_then(|d| d.proxy) {
                 commands.entity(proxy).despawn();
@@ -86,8 +117,69 @@ pub(super) fn update(
             commands.entity(entity).remove::<(Mesh3d, Detail)>();
         }
     }
-    for (entity, mesh) in geometry::map_jobs(&restore, |&(entity, chunk)| (entity, chunk.rebuild())) {
-        commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+    last.failures.retain(|key, _| wanted.contains(key));
+    last.requests.retain(|key, _| wanted.contains(key));
+    last.pages.retain(|key, _| wanted.contains(key));
+    last.instances.retain(|key, _| instances.contains(key));
+    restore.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    last.waiting.extend(restore.into_iter().map(|(_, id)| id));
+    assemble(&mut commands, &mut meshes, &mut last, loader.as_deref(), |entity| chunks.get(entity).unwrap().1);
+    last.report(&mut status);
+}
+
+// 每帧每个缺失的块只查询一次，异步返回后即使相机静止也要继续装配。
+fn assemble<'a>(commands: &mut Commands, meshes: &mut Assets<Mesh>, state: &mut LastViews,
+    loader: Option<&PageLoader>, get: impl Fn(Entity) -> &'a LandscapeChunk) {
+    state.requests.retain(|page, task| {
+        let Some(result) = block_on(poll_once(task)) else { return true };
+        match result.and_then(|bytes| page.validate(&bytes).map(|_| bytes)) {
+            Ok(bytes) => {
+                state.pages.insert(*page, bytes);
+                state.failures.remove(page);
+            }
+            Err(error) => {
+                let failure = state.failures.entry(*page).or_default();
+                failure.0 += 1;
+                failure.1 = format!("地物块 {} 第 {} 次读取失败 {error}", page.file(), failure.0);
+                warn!("{}", failure.1);
+            }
+        }
+        false
+    });
+    let mut jobs = Vec::new();
+    let mut building = HashSet::new();
+    let mut copies = Vec::new();
+    state.waiting.retain(|&id| {
+        let chunk = get(id);
+        let mut ready = true;
+        for page in chunk.pages() {
+            if state.pages.contains_key(&page) { continue; }
+            ready = false;
+            if state.requests.len() < 8 && state.failures.get(&page).is_none_or(|(n, _)| *n < 3) {
+                let load = loader.expect("场景缺少地物分块读取器").0;
+                state.requests.entry(page).or_insert_with(|| load(page.file()));
+            }
+        }
+        if !ready { return true; }
+        if let Some((key, translation)) = chunk.prototype() {
+            commands.entity(id).insert(Transform::from_translation(translation));
+            if state.instances.contains_key(&key) || !building.insert(key) {
+                copies.push((id, key));
+                return false;
+            }
+        }
+        jobs.push((id, chunk));
+        false
+    });
+    for (id, key, mesh) in geometry::map_jobs(&jobs, |&(id, chunk)| {
+        (id, chunk.prototype(), chunk.rebuild_with(&state.pages))
+    }) {
+        let mesh = meshes.add(mesh);
+        if let Some((key, _)) = key { state.instances.insert(key, mesh.clone()); }
+        commands.entity(id).insert(Mesh3d(mesh));
+    }
+    for (id, key) in copies {
+        commands.entity(id).insert(Mesh3d(state.instances[&key].clone()));
     }
 }
 
@@ -132,5 +224,66 @@ mod tests {
         app.update();
         assert!(app.world().get::<Mesh3d>(id).is_none());
         assert!(levels.upgrade().is_none());
+    }
+
+    #[test]
+    fn delayed_page_is_shared_and_stale_work_does_not_revive_a_scene() {
+        use crate::scenery::pages::Reader;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .add_plugins(super::super::LodPlugin)
+            .insert_resource(PageLoader(|_| {
+                READS.fetch_add(1, Ordering::Relaxed);
+                bevy::tasks::IoTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async { Ok(vec![0;42]) })
+            }));
+        let mut data = b"MSP1".to_vec();
+        for n in [2u32,1,1] { data.extend(n.to_le_bytes()); }
+        data.extend([9,76,73,49,253,178,242,175,65,124,158,3,34,169,113,96,6,232,33,31,233,1,127,103,26,198,227,37,19,0,172,202]);
+        data.extend(42u32.to_le_bytes());
+        data.extend(6u32.to_le_bytes());
+        data.extend([0,0,1,0,2,0]);
+        for x in [0f32, 8.] {
+            for n in [3u32,0,0,0,1,20,3] { data.extend(n.to_le_bytes()); }
+            for f in [x,0.,0.,1.] { data.extend(f.to_le_bytes()); }
+            data.extend([0;56]);
+            for n in [0u16,0,0, 1,0,0, 0,1,0] { data.extend(n.to_le_bytes()); }
+        }
+        let mut reader = Reader::new(&data,2).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let (geometry, instance) = reader.read(3,3,true,true).unwrap();
+            let instance = instance.unwrap();
+            assert!(instance.page().validate(&[1;42]).is_err());
+            ids.push(app.world_mut().spawn(LandscapeChunk::instance(&geometry,instance)).id());
+        }
+        reader.finish().unwrap();
+        let eye = app.world_mut().spawn((Camera3d::default(), Transform::from_xyz(0., 2., -500.))).id();
+        app.update();
+        assert_eq!(READS.load(Ordering::Relaxed),0);
+        app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = 10.;
+        app.update();
+        assert_eq!(app.world().resource::<Streaming>().pending,2);
+        for _ in 0..200 {
+            app.update();
+            if app.world().resource::<Streaming>().pending == 0 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(READS.load(Ordering::Relaxed),1);
+        let mesh = |id| app.world().get::<Mesh3d>(id).unwrap().id();
+        assert_eq!(mesh(ids[0]),mesh(ids[1]));
+        assert_eq!(app.world().get::<Transform>(ids[1]).unwrap().translation.x,8.);
+        app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = -500.;
+        app.update();
+        assert!(app.world().get::<Mesh3d>(ids[0]).is_none());
+        app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = 10.;
+        app.update();
+        assert_eq!(READS.load(Ordering::Relaxed),2);
+        for id in ids { app.world_mut().despawn(id); }
+        app.update();
+        assert_eq!(app.world().resource::<Streaming>().pending,0);
+        assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(),0);
     }
 }

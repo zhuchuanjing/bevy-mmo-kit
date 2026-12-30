@@ -54,8 +54,9 @@ pub fn tag_actor(cmd: &mut Commands, root: Entity, id: u64) {
 
 impl Plugin for LodPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(PostUpdate, residency::update.before(prepare).before(TransformSystems::Propagate)
-            .before(AssetEventSystems).run_if(any_with_component::<crate::scene::LandscapeChunk>));
+        app.init_resource::<crate::scenery::pages::Streaming>()
+            .add_systems(PostUpdate, residency::update.before(prepare).before(TransformSystems::Propagate)
+            .before(AssetEventSystems));
         #[cfg(not(target_arch = "wasm32"))]
         if std::env::var("BEVY_MMO_LOD").as_deref() == Ok("0") {
             return;
@@ -116,7 +117,7 @@ fn sun(mut commands: Commands, lights: Query<(Entity, Option<&RenderLayers>), Ad
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Ground,
     Prop,
@@ -201,6 +202,7 @@ type Materials<'a> = (
     Option<&'a MeshMaterial3d<Surface>>,
     Option<&'a MeshMaterial3d<crate::toon::Toon>>,
     Option<&'a MeshMaterial3d<crate::toon::Outline>>,
+    Option<&'a MeshMaterial3d<crate::layers::LayeredTerrain>>,
 );
 
 enum DetailSource {
@@ -211,7 +213,7 @@ enum DetailSource {
 fn prepare(
     mut commands: Commands,
     meshes: Res<Assets<Mesh>>,
-    mut shared: Local<HashMap<AssetId<Mesh>, Weak<Levels>>>,
+    mut shared: Local<HashMap<(Kind, AssetId<Mesh>), Weak<Levels>>>,
     parents: Query<&ChildOf>,
     added: Query<
         (Entity, &Mesh3d, Has<Landscape>, Has<SkinnedMesh>, Has<DynamicSkinnedMeshBounds>, Has<VisibilityRange>, Has<NotShadowCaster>, Has<ActorMesh>, Materials),
@@ -223,22 +225,22 @@ fn prepare(
     }
     shared.retain(|_, entry| entry.strong_count() > 0);
     let mut jobs = Vec::new();
-    let mut actor_jobs = HashMap::new();
+    let mut mesh_jobs = HashMap::new();
     let mut outlines = HashMap::new();
     let mut pending = Vec::new();
-    for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, actor, (ground, extended, grass, surface, toon, outline)) in &added {
+    for (id, mesh, landscape, skin, dynamic_bounds, range, unlit, actor, (ground, extended, grass, surface, toon, outline, layered)) in &added {
         // 同一网格的描边不投影，本体却可能先被阴影相机看见。
         // 两者分别读上一帧可见性会错开切档。让配对描边直接跟随本体。
         if actor && outline.is_some() && unlit
             && let Ok(parent) = parents.get(id)
-            && let Ok((body, source, false, _, _, _, _, true, (_, _, _, _, Some(_), _))) = added.get(parent.parent())
+            && let Ok((body, source, false, _, _, _, _, true, (_, _, _, _, Some(_), _, _))) = added.get(parent.parent())
             && mesh == source && !outlines.contains_key(&body)
         {
             outlines.insert(body, id);
             continue;
         }
         let kind = if landscape {
-            if ground.is_some() || extended.is_some() {
+            if ground.is_some() || extended.is_some() || layered.is_some() {
                 Kind::Ground
             } else if grass.is_some() {
                 // 公告板由草丛材质绘制，但不能参与草簇抽稀。
@@ -256,19 +258,16 @@ fn prepare(
         } else {
             continue;
         };
-        let source = if kind == Kind::Actor
-            && let Some(levels) = shared.get(&mesh.id()).and_then(Weak::upgrade)
-        {
+        let key = (kind, mesh.id());
+        let source = if let Some(levels) = shared.get(&key).and_then(Weak::upgrade) {
             DetailSource::Cached(levels)
-        } else if kind == Kind::Actor && let Some(&index) = actor_jobs.get(&mesh.id()) {
+        } else if let Some(&index) = mesh_jobs.get(&key) {
             DetailSource::Build(index)
         } else {
             let Some(original) = meshes.get(mesh.id()) else { continue };
             let index = jobs.len();
             jobs.push((&mesh.0, kind, original));
-            if kind == Kind::Actor {
-                actor_jobs.insert(mesh.id(), index);
-            }
+            mesh_jobs.insert(key, index);
             DetailSource::Build(index)
         };
         pending.push((id, skin, dynamic_bounds, unlit, source));
@@ -289,9 +288,7 @@ fn prepare(
                 center: bounds.center.into(),
                 half: bounds.half_extents.into(),
             });
-            if kind == Kind::Actor {
-                shared.insert(mesh.id(), Arc::downgrade(&levels));
-            }
+            shared.insert((kind, mesh.id()), Arc::downgrade(&levels));
             levels
         })
     }).collect();
@@ -336,7 +333,7 @@ fn switch(
     sun: Query<&DirectionalLight, With<SceneSun>>,
     effect_level: Option<Res<crate::post::EffectLevel>>,
     mut view: Local<StaticView>,
-    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&PairedOutline>, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>)>,
+    mut objects: Query<(Entity, &GlobalTransform, &mut Mesh3d, &mut Detail, Materials, Option<&PairedOutline>, Option<&VisibilityRange>, Option<&SkinnedMesh>, Option<&ViewVisibility>, Option<&crate::scene::LandscapeChunk>)>,
     mut proxies: Query<(&mut Mesh3d, Option<&ViewVisibility>), Without<Detail>>,
 ) {
     let eye = camera.0.translation;
@@ -348,7 +345,7 @@ fn switch(
         view.camera = current;
         view.revision += 1;
     }
-    for (id, transform, mut mesh, mut detail, mats, outline, range, skin, visibility) in &mut objects {
+    for (id, transform, mut mesh, mut detail, mats, outline, range, skin, visibility, chunk) in &mut objects {
         let kind = detail.levels.kind;
         if kind != Kind::Actor && detail.static_view == view.revision {
             continue;
@@ -372,7 +369,8 @@ fn switch(
             };
             eye.distance_squared(position)
         } else {
-            ((eye - levels.center).abs() - levels.half).max(Vec3::ZERO).length_squared()
+            let center = chunk.map_or(levels.center, |c| Vec3::from(c.bounds.center));
+            ((eye - center).abs() - levels.half).max(Vec3::ZERO).length_squared()
         };
         let ranges = kind.ranges(under_load);
         let visual_distance_squared = if kind == Kind::Grass && under_load {
@@ -445,6 +443,7 @@ fn switch(
                 if let Some(m) = mats.5 {
                     proxy.insert(m.clone());
                 }
+                if let Some(m) = mats.6 { proxy.insert(m.clone()); }
                 proxy.insert((levels.bounds(), NoAutoAabb));
                 if let Some(range) = range {
                     proxy.insert(range.clone());

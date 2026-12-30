@@ -94,3 +94,9 @@ Use `retainAsset(key)` for files that should be loaded once on demand and
 `immutableAsset(object)` only for versioned or content-addressed objects.
 Run `node --test web/resources.test.cjs web/page.test.cjs` and
 `python3 -B -m unittest tools.test_batches`.
+
+### Streaming static scenery
+
+Use `tools.scenery_pages.build(batches, data)` to derive an MSP1 core and a dictionary of content-addressed files. Keep original exports for editing. Supply the core as `Props.bytes` with partitioning enabled. The static mesh callback receives positions and triangles immediately for camera and roof queries. Gates, water and blended meshes retain their original data. Custom hosts can use `scenery::pages::Reader` and `LandscapeChunk::instance` with the same core.
+
+Install `LodPlugin` and insert `scenery::pages::PageLoader` with a function that takes a filename and returns a Bevy I/O task. Serve the files separately. The plugin checks length and SHA-256, retries failures twice, and reports outstanding batches and errors through `Streaming`. Use the default world layer and identity parents. Only allow translated instances with shaders that apply the mesh transform.

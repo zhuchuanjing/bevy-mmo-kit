@@ -4,6 +4,7 @@ use crate::gate_anim::{Gate, MovingGate};
 use crate::grass::{self, Grass, Shape};
 use crate::river::River;
 use crate::scenery;
+use scenery::pages::{Instance, Page, Pages, Reader};
 pub use crate::sight::Sight;
 use crate::surface::Surface;
 use crate::terrain as ground_mesh;
@@ -27,18 +28,60 @@ pub struct Landscape;
 pub struct LandscapeChunk {
     pub bounds: Aabb,
     parts: Vec<BuildMesh>,
+    compact_colors: bool,
 }
-type BuildMesh = Box<dyn Fn() -> Mesh + Send + Sync>;
+enum BuildMesh {
+    Local(Box<dyn Fn() -> Mesh + Send + Sync>),
+    Stream(Instance),
+}
 
 impl LandscapeChunk {
     pub fn rebuild(&self) -> Mesh {
-        let mut parts = self.parts.iter().map(|build| build());
+        self.rebuild_with(&Pages::new())
+    }
+
+    pub fn pages(&self) -> impl Iterator<Item = Page> + '_ {
+        self.parts.iter().filter_map(|part| match part {
+            BuildMesh::Stream(instance) => Some(instance.page()),
+            _ => None,
+        })
+    }
+
+    pub fn prototype(&self) -> Option<(usize, Vec3)> {
+        match self.parts.as_slice() {
+            [BuildMesh::Stream(instance)] => instance.prototype,
+            _ => None,
+        }
+    }
+
+    pub fn instance(mesh: &Mesh, instance: Instance) -> Self {
+        Self { bounds: mesh.get_aabb().expect("地物缺少顶点"), parts: vec![BuildMesh::Stream(instance)], compact_colors: false }
+    }
+
+    pub fn terrain(heights: std::sync::Arc<[f32]>, grid: [usize; 2], origin: Vec2, size: Vec2) -> impl Iterator<Item = Self> {
+        ground_mesh::tiles(&heights, grid, origin, size).map(move |tile| {
+            let bounds = tile.bounds(&heights);
+            let h = heights.clone();
+            Self { bounds, parts: vec![BuildMesh::Local(Box::new(move || tile.build(&h)))], compact_colors: false }
+        })
+    }
+
+    pub fn grass(seeds: Vec<[f32;9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> Self {
+        let (mesh, build) = grass_part(seeds, min, size, shape, elevation);
+        Self { bounds: mesh.get_aabb().expect("草簇缺少顶点"), parts: vec![build], compact_colors: false }
+    }
+
+    pub fn rebuild_with(&self, pages: &Pages) -> Mesh {
+        let mut parts = self.parts.iter().map(|part| match part {
+            BuildMesh::Local(build) => build(),
+            BuildMesh::Stream(instance) => instance.mesh(pages),
+        });
         let mut mesh = parts.next().expect("静态分区不能为空");
         for next in parts {
             mesh.merge(&next).expect("静态分区重建时网格布局发生变化");
         }
         // 只压缩标准范围内的颜色。带有高亮或用第四通道保存风相的整批保留原值。
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        if self.compact_colors && let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
             && colors.iter().all(|c| c[3] == 1. && c[..3].iter().all(|v| (0.0..=1.0).contains(v)))
         {
             mesh.quantize_colors(bevy::mesh::AttributeQuantization::Unorm8).expect("静态颜色应为四分量");
@@ -275,11 +318,8 @@ pub fn spawn_shared_terrain_chunks<M: Material>(
     grid: [usize; 2], origin: Vec2, size: Vec2,
 ) {
     let surface = land.add(material);
-    for tile in ground_mesh::tiles(&heights, grid, origin, size) {
-        let bounds = tile.bounds(&heights);
-        let h = heights.clone();
-        let build = move || tile.build(&h);
-        commands.spawn((Landscape, LandscapeChunk { bounds, parts: vec![Box::new(build)] }, MeshMaterial3d(surface.clone())));
+    for chunk in LandscapeChunk::terrain(heights, grid, origin, size) {
+        commands.spawn((Landscape, chunk, MeshMaterial3d(surface.clone())));
     }
 }
 
@@ -375,6 +415,7 @@ pub trait Sources {
     fn partitioned(&self) -> bool { false }
 
     /// 只在装配时访问原始静态网格。游戏按场景标记屋顶，在合批和生成 LOD 之前投影。
+    /// MSP1 分块装配时这里只提供世界坐标和三角形，材质属性尚未下载。
     fn static_mesh(&mut self, _batch: &Batch, _mesh: &Mesh) {}
 
     /// 载入一张场景颜色贴图。`cutoff` 非空时按该阈值准备裁切透明度。
@@ -425,11 +466,20 @@ pub fn spawn_props_with_batching(
     let mut crowns = HashMap::new();
     let mut surface_batches = StaticBatches::default();
     let mut crown_batches = StaticBatches::default();
-    let mut encoder = sources.partitioned().then(scenery::packed::Encoder::default);
+    let mut stream = bytes.starts_with(b"MSP1").then(|| {
+        assert!(sources.partitioned(), "地物分块需要启用分区加载");
+        Reader::new(bytes, props.batches.len()).unwrap_or_else(|e| panic!("{} {e}", props.name))
+    });
+    let mut encoder = (stream.is_none() && sources.partitioned()).then(scenery::packed::Encoder::default);
     for (b, look) in props.batches {
         let before = bytes;
         let fixed = b.gate.is_none() && b.moving_gate.is_none() && matches!(b.mode, Mode::Opaque | Mode::Mask);
-        let mut mesh = scenery::decode(&mut bytes, b.vertices, b.indices, fixed).unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
+        let crown = b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.);
+        let (mut mesh, instance) = if let Some(reader) = &mut stream {
+            reader.read(b.vertices, b.indices, fixed, !crown)
+        } else {
+            scenery::decode(&mut bytes, b.vertices, b.indices, fixed).map(|mesh| (mesh, None))
+        }.unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
         if b.mode == Mode::Water {
             mesh.generate_tangents().expect("水面缺少有效 UV 或法线");
             let mut water = b.water.clone().unwrap_or_else(|| panic!("{} 贴图 {} 的水面缺少水材质参数，请重新转换地图", props.name, b.texture));
@@ -444,12 +494,12 @@ pub fn spawn_props_with_batching(
         let transparent = matches!(b.mode, Mode::Blend | Mode::Waterfall);
         sight.include(&mesh, b, look);
         if fixed { sources.static_mesh(b, &mesh); }
-        let static_prop = batch_static && b.gate.is_none() && b.moving_gate.is_none() && !transparent;
+        let static_prop = batch_static && fixed && instance.as_ref().is_none_or(|i| i.prototype.is_none());
         let rebuild = encoder.as_mut().filter(|_| fixed).map(|encoder| {
             let packed = encoder.pack(&before[..before.len() - bytes.len()], b.vertices, b.indices);
-            Box::new(move || packed.mesh()) as BuildMesh
-        });
-        if b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.) {
+            BuildMesh::Local(Box::new(move || packed.mesh()))
+        }).or_else(|| instance.map(BuildMesh::Stream));
+        if crown {
             // 同一个树冠图集被多个材质复用。前向、深度与阴影均要读各自的裁切阈值。
             let mat = crowns.entry((b.texture, cutoff.to_bits())).or_insert_with(|| {
                 let diffuse = sources.texture(Stage::Prop, b.texture, Some(cutoff));
@@ -508,7 +558,11 @@ pub fn spawn_props_with_batching(
     }
     sight.finish();
     commands.insert_resource(sight);
-    assert!(bytes.is_empty(), "{} 地物数据多出 {} 字节", props.name, bytes.len());
+    if let Some(reader) = stream {
+        reader.finish().unwrap_or_else(|e| panic!("{} {e}", props.name));
+    } else {
+        assert!(bytes.is_empty(), "{} 地物数据多出 {} 字节", props.name, bytes.len());
+    }
     if batch_static {
         let count = surface_batches.pending.len() + crown_batches.pending.len();
         let merged = surface_batches.merged + crown_batches.merged;
@@ -614,7 +668,7 @@ impl Geometry {
         let mut entity = commands.spawn((Landscape, MeshMaterial3d(material)));
         match self {
             Self::Deferred { parts, .. } => {
-                entity.insert(LandscapeChunk { bounds: bounds.expect("分区缺少包围盒"), parts });
+                entity.insert(LandscapeChunk { bounds: bounds.expect("分区缺少包围盒"), parts, compact_colors: true });
             }
             Self::Ready(mesh) => { entity.insert(Mesh3d(meshes.add(mesh))); }
         }
@@ -723,6 +777,26 @@ impl<M: Material> StaticBatches<M> {
     }
 }
 
+// 仅存原始草根与贴坡采样，重建沿用原簇朝向、颜色与风相。
+fn grass_part(seeds: Vec<[f32;9]>, min: Vec2, size: Vec2, shape: Shape, elevation: impl Fn(Vec3) -> f32) -> (Mesh, BuildMesh) {
+    let heights = std::cell::RefCell::new(Vec::with_capacity(seeds.len() * 4));
+    let mesh = grass::mesh(seeds.iter().copied(), min, size, shape, |p| {
+        let y = elevation(p);
+        heights.borrow_mut().push(y);
+        y
+    });
+    let heights = heights.into_inner();
+    let build = move || {
+        let index = std::cell::Cell::new(0);
+        grass::mesh(seeds.iter().copied(), min, size, shape, |_| {
+            let i = index.get();
+            index.set(i + 1);
+            heights[i]
+        })
+    };
+    (mesh, BuildMesh::Local(Box::new(build)))
+}
+
 /// 植被清单里的一丛草。
 #[derive(Clone, Copy, Debug)]
 pub struct GrassPatch {
@@ -769,24 +843,8 @@ pub fn spawn_grass(
         });
         let stems = (0..patch.count).map(|_| std::array::from_fn(|_| floats.next().unwrap()));
         let (mesh, rebuild) = if sources.partitioned() {
-            // 仅存原始草根与贴坡采样，重建沿用原簇朝向、叶片、颜色、风动参数和合批次序。
-            let seeds: Vec<_> = stems.collect();
-            let heights = std::cell::RefCell::new(Vec::with_capacity(seeds.len() * 4));
-            let mesh = grass::mesh(seeds.iter().copied(), min, size, shape, |p| {
-                let y = elevation(p);
-                heights.borrow_mut().push(y);
-                y
-            });
-            let heights = heights.into_inner();
-            let build = move || {
-                let index = std::cell::Cell::new(0);
-                grass::mesh(seeds.iter().copied(), min, size, shape, |_| {
-                    let i = index.get();
-                    index.set(i + 1);
-                    heights[i]
-                })
-            };
-            (mesh, Some(Box::new(build) as BuildMesh))
+            let (mesh, build) = grass_part(stems.collect(), min, size, shape, &elevation);
+            (mesh, Some(build))
         } else {
             (grass::mesh(stems, min, size, shape, &elevation), None)
         };
