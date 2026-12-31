@@ -6,6 +6,9 @@ use bevy::{
 };
 use serde::Deserialize;
 
+mod emission;
+pub use emission::{Damping, EmissionMesh, sample_ramp};
+
 #[derive(Deserialize)]
 pub struct Emitter {
     origin: [f32; 3],
@@ -193,17 +196,16 @@ impl Emitter {
 
 /// 把一组粒子面片写进动态网格。已有网格时原地替换，避免每帧换句柄。
 pub fn write_sprites(sprites: &[Sprite], camera: &Transform, meshes: &mut Assets<Mesh>, handle: &mut Mesh3d) {
-    let n = sprites.len() * 4;
-    let mut positions = Vec::with_capacity(n);
-    let mut uv = Vec::with_capacity(n);
-    let mut colors = Vec::with_capacity(n);
-    for sprite in sprites.iter() {
-        let Sprite { center: p, right: r, up: u, color, uv_min: a, uv_max: b } = *sprite;
-        positions.extend([p - r - u, p + r - u, p + r + u, p - r + u].map(|v| v.to_array()));
-        uv.extend([[a.x, b.y], [b.x, b.y], [b.x, a.y], [a.x, a.y]]);
-        colors.extend([color.to_array(); 4]);
+    write_sprites_with_usage(sprites, camera, RenderAssetUsages::default(), meshes, handle);
+}
+
+/// 对渲染后不再读取的动态顶点可指定仅保留渲染世界副本。
+pub fn write_sprites_with_usage(sprites: &[Sprite], camera: &Transform, usage: RenderAssetUsages, meshes: &mut Assets<Mesh>, handle: &mut Mesh3d) {
+    let mut batch = SpriteBatch::with_capacity(sprites.len());
+    for sprite in sprites {
+        batch.push(sprite);
     }
-    write_quads(positions, uv, colors, Some((-*camera.forward()).to_array()), RenderAssetUsages::default(), meshes, handle);
+    batch.write(Some((-*camera.forward()).to_array()), usage, meshes, handle);
 }
 
 fn quad_indices(count: usize) -> Indices {
@@ -220,30 +222,52 @@ fn quad_indices(count: usize) -> Indices {
     indices
 }
 
-// 两类发射器共用面片装配。公开的精灵写入接口继续保留主世界可读的网格。
-pub(crate) fn write_quads(
+/// 直接展开粒子四角，不保留中间精灵列表。用于无光照面片和动态粒子网格。
+#[derive(Default)]
+pub struct SpriteBatch {
     positions: Vec<[f32; 3]>,
     uv: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
-    normal: Option<[f32; 3]>,
-    usage: RenderAssetUsages,
-    meshes: &mut Assets<Mesh>,
-    handle: &mut Mesh3d,
-) {
-    let n = positions.len();
-    debug_assert!(n.is_multiple_of(4) && uv.len() == n && colors.len() == n);
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-        .with_inserted_indices(quad_indices(n / 4));
-    if let Some(normal) = normal {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; n]);
+}
+
+impl SpriteBatch {
+    pub fn with_capacity(count: usize) -> Self {
+        let n = count * 4;
+        Self { positions: Vec::with_capacity(n), uv: Vec::with_capacity(n), colors: Vec::with_capacity(n) }
     }
-    if let Some(mut old) = meshes.get_mut(&handle.0) {
-        *old = mesh;
-    } else {
-        handle.0 = meshes.add(mesh);
+
+    pub fn push(&mut self, sprite: &Sprite) {
+        let Sprite { center: p, right: r, up: u, color, uv_min: a, uv_max: b } = *sprite;
+        self.push_quad([p - r - u, p + r - u, p + r + u, p - r + u], Vec2::new(a.x, b.y), Vec2::new(b.x, a.y), color);
+    }
+
+    /// 从左下角起逆时针排列，a 与 b 分别对应第一个和第三个顶点的 UV。
+    pub fn push_quad(&mut self, corners: [Vec3; 4], a: Vec2, b: Vec2, color: Vec4) {
+        self.positions.extend(corners.map(|v| v.to_array()));
+        self.uv.extend([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]]);
+        self.colors.extend([color.to_array(); 4]);
+    }
+
+    pub fn into_mesh(self, usage: RenderAssetUsages) -> Mesh {
+        let count = self.positions.len() / 4;
+        Mesh::new(PrimitiveTopology::TriangleList, usage)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+            .with_inserted_indices(quad_indices(count))
+    }
+
+    pub(crate) fn write(self, normal: Option<[f32; 3]>, usage: RenderAssetUsages, meshes: &mut Assets<Mesh>, handle: &mut Mesh3d) {
+        let n = self.positions.len();
+        let mut mesh = self.into_mesh(usage);
+        if let Some(normal) = normal {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; n]);
+        }
+        if let Some(mut old) = meshes.get_mut(&handle.0) {
+            *old = mesh;
+        } else {
+            handle.0 = meshes.add(mesh);
+        }
     }
 }
 

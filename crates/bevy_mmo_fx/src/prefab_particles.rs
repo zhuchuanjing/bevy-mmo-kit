@@ -3,7 +3,7 @@ use bevy_mmo_core::curve::{enabled, phase, Key, PropertyKey, property, sample, v
 use crate::prefab::{PlaybackTime, Surface};
 use crate::prefab_glass::Glass;
 use crate::prefab_glow::Glow;
-use crate::sprite_emitter::write_quads;
+use crate::sprite_emitter::{Damping, EmissionMesh, Seed, SpriteBatch};
 use bevy::{
     camera::visibility::NoFrustumCulling,
     light::NotShadowCaster,
@@ -13,39 +13,6 @@ use bevy::{
 };
 use serde::Deserialize;
 use std::{collections::HashMap, sync::Arc};
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Origin {
-    Triangles { vertices: Vec<[Vec3; 3]>, normals: Vec<[Vec3; 3]>, cdf: Vec<f32> },
-    Vertices { vertices: Vec<Vec3>, vertex_normals: Vec<Vec3> },
-}
-
-impl Origin {
-    fn valid(&self) -> bool {
-        match self {
-            Self::Triangles { vertices, normals, cdf } => cdf.len() == vertices.len() && cdf.len() == normals.len() && cdf.last() == Some(&1.),
-            Self::Vertices { vertices, vertex_normals } => !vertices.is_empty() && vertices.len() == vertex_normals.len(),
-        }
-    }
-
-    fn sample(&self, rng: &mut Seed) -> (Vec3, Vec3) {
-        match self {
-            Self::Triangles { vertices, normals, cdf } => {
-                let sample = rng.next();
-                let i = cdf.partition_point(|&v| v <= sample);
-                let u = rng.next().sqrt();
-                let v = u * rng.next();
-                let point = |[a, b, c]: [Vec3; 3]| a * (1. - u) + b * (u - v) + c * v;
-                (point(vertices[i]), point(normals[i]).normalize_or_zero())
-            }
-            Self::Vertices { vertices, vertex_normals } => {
-                let i = (rng.next() * vertices.len() as f32) as usize;
-                (vertices[i], vertex_normals[i].normalize_or_zero())
-            }
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Emitter {
@@ -61,7 +28,7 @@ struct Emitter {
     length: f32,
     stretch: f32,
     colors: Vec<(f32, Vec4)>,
-    mesh: Option<Origin>,
+    mesh: Option<EmissionMesh>,
     #[serde(default)]
     velocity: Vec3,
     #[serde(default)]
@@ -181,10 +148,6 @@ impl Sources {
                 || src.life[0] == 0. && (src.legacy.is_none() || src.life[1] <= 0.)
                 || !src.damping.is_finite() || src.damping <= 0.
                 || src.mode > 4
-                || src
-                    .mesh
-                    .as_ref()
-                    .is_some_and(|mesh| !mesh.valid())
                 || src.mesh.is_none() && !matches!(src.shape, -1 | 0 | 2 | 4 | 5)
                 || matches!(src.shape,0|4) && (!src.radius.is_finite() || src.radius < 0.)
                 || src.shape==4 && !(0. ..=90.).contains(&src.cone_angle)
@@ -293,24 +256,6 @@ struct Particle {
     life: f32,
     age: f32,
 }
-struct Seed(u32);
-impl Seed {
-    fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(1664525).wrapping_add(1013904223);
-        (self.0 >> 8) as f32 / 16777216.
-    }
-    fn range(&mut self, [lo, hi]: [f32; 2]) -> f32 {
-        lo + (hi - lo) * self.next()
-    }
-    fn direction(&mut self) -> Vec3 {
-        let z = self.next() * 2. - 1.;
-        let xy = Vec2::from_angle(self.next() * std::f32::consts::TAU) * (1. - z * z).sqrt();
-        xy.extend(z)
-    }
-    fn xyz(&mut self) -> Vec3 {
-        Vec3::new(self.next(), self.next(), self.next()) * 2. - Vec3::ONE
-    }
-}
 
 fn multiplier(growth: f32) -> f32 {
     if growth >= 0. { 1. + growth } else { -growth }
@@ -383,12 +328,12 @@ impl Emitter {
                 0 => {
                     let radial = rng.direction();
                     let initial = if self.random_direction { rng.direction() } else { radial };
-                    (radial * self.radius * rng.next().cbrt(), initial)
+                    (radial * self.radius * rng.unit().cbrt(), initial)
                 }
                 4 => {
                     // 圆锥底面均匀发射，离中心越远，速度越接近发射锥的外侧。
-                    let radial=Vec2::from_angle(rng.next()*std::f32::consts::TAU);
-                    let fraction=rng.next().sqrt();
+                    let radial=Vec2::from_angle(rng.unit()*std::f32::consts::TAU);
+                    let fraction=rng.unit().sqrt();
                     // 随机方向独立于圆锥底面上的出生点。未启用时保留原角度与抽样次序。
                     let initial = if self.random_direction {
                         rng.direction()
@@ -400,10 +345,10 @@ impl Emitter {
                 }
                 5 => (rng.xyz() * self.extent * 0.5, Vec3::Z),
                 2 => {
-                    let z = rng.next();
-                    let xy = Vec2::from_angle(rng.next() * std::f32::consts::TAU) * (1. - z * z).sqrt();
+                    let z = rng.unit();
+                    let xy = Vec2::from_angle(rng.unit() * std::f32::consts::TAU) * (1. - z * z).sqrt();
                     let n = xy.extend(z);
-                    (n * self.radius * rng.next().cbrt(), n)
+                    (n * self.radius * rng.unit().cbrt(), n)
                 }
                 _ => (Vec3::ZERO, Vec3::Z),
             }
@@ -426,7 +371,7 @@ impl Emitter {
             velocity,
             force: self.force + rng.xyz() * self.turbulence,
             size: rng.range(size),
-            scale_mix: if self.scale_min.is_empty() { 1. } else { rng.next() },
+            scale_mix: if self.scale_min.is_empty() { 1. } else { rng.unit() },
             angle: rng.range(self.rotation),
             spin: rng.range(self.spin),
             life: rng.range(self.life),
@@ -578,21 +523,16 @@ pub fn animate<C: Component>(
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        let mut positions = Vec::with_capacity(4 * particles.len());
-        let mut colors = Vec::with_capacity(4 * particles.len());
-        let mut uv = Vec::with_capacity(4 * particles.len());
+        let mut batch = SpriteBatch::with_capacity(particles.len());
+        let damping = Damping::new(src.damping);
         for p in particles.iter() {
             let t = p.age / p.life;
-            let (travel, acceleration) = if src.damping == 1. {
-                (p.age, 0.5 * p.age * p.age)
+            let (local, particle_velocity) = if let Some([limit, damp]) = src.speed_limit {
+                limited_travel(p, limit, damp)
             } else {
-                let decay = src.damping.ln();
-                let travel = (decay * p.age).exp_m1() / decay;
-                (travel, (travel - p.age) / decay)
+                let (travel, acceleration) = damping.travel(p.age);
+                (p.origin + p.velocity * travel + p.force * acceleration, p.velocity)
             };
-            let (local,particle_velocity)=if let Some([limit,damp])=src.speed_limit {
-                limited_travel(p,limit,damp)
-            } else { (p.origin+p.velocity*travel+p.force*acceleration,p.velocity) };
             let center = if let Some(legacy) = &src.legacy && legacy.local_orbit != Vec3::ZERO {
                 if src.world {
                     now + Quat::from_scaled_axis(global.rotation() * legacy.local_orbit * p.age) * (local - now)
@@ -632,7 +572,7 @@ pub fn animate<C: Component>(
             }
             let (sin, cos) = (p.angle + p.spin * p.age).sin_cos();
             let (r, u) = ((r * cos + u * sin) * size * 0.5, (u * cos - r * sin) * size * 0.5);
-            positions.extend([center - r - u, center + r - u, center + r + u, center - r + u].map(|point| inv.transform_point3(point).to_array()));
+            let corners = [center - r - u, center + r - u, center + r + u, center - r + u].map(|point| inv.transform_point3(point));
             let grid = src.tiles.unwrap_or(UVec2::ONE);
             let total = grid.x * grid.y;
             let phase = if let Some(old) = &src.legacy {
@@ -641,10 +581,9 @@ pub fn animate<C: Component>(
             let slot = (phase * total as f32) as u32 % total;
             let a = Vec2::new((slot % grid.x) as f32, (grid.y - 1 - slot / grid.x) as f32) / grid.as_vec2();
             let b = a + Vec2::ONE / grid.as_vec2();
-            uv.extend([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]]);
-            colors.extend([color.to_array(); 4]);
+            batch.push_quad(corners, a, b, color);
         }
-        write_quads(positions, uv, colors, None, bevy::asset::RenderAssetUsages::RENDER_WORLD, &mut meshes, &mut handle);
+        batch.write(None, bevy::asset::RenderAssetUsages::RENDER_WORLD, &mut meshes, &mut handle);
         visibility.set_if_neq(Visibility::Inherited);
     }
 }
