@@ -45,7 +45,7 @@ class RuntimeTable(unittest.TestCase):
         install_tables(doc, {"x": ("t.rdt", 3)})
         self.assertEqual(doc["stages"]["two"], [["x",3]])
         data, out = {"x": b"123", "y": b"45"}, {}
-        rebuild_web_batches(doc, {"x"}, data.__getitem__, lambda name, body, _: out.update({name: body}))
+        rebuild_web_batches(doc, {"x"}, data.__getitem__, lambda name, body: out.update({name: body}))
         key = "batches/" + sha256(b"12345").hexdigest() + ".bin"
         self.assertEqual(out, {key:b"12345"})
         self.assertEqual(doc["web_batches"], {key:[[0,1]], "old":[[2,1]]})

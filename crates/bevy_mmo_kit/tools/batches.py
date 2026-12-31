@@ -107,17 +107,16 @@ def rebuild_web_batches(manifest, changed, read, save):
                     raise ValueError(f"{old} 网页批次不能包含半个文件")
                 name = "batches/" + hashlib.sha256(body).hexdigest() + ".bin"
                 if name not in batches:
-                    save(name, bytes(body), old)
+                    save(name, bytes(body))
                 batches.setdefault(name, []).append(ids[offset:offset + len(parts)])
                 offset += len(parts)
     manifest["web_batches"] = batches
 
-def compress_block(data, quality, budget=None):
-    """只在转码后超过原包预算时追加一次离线压缩，不改变解压算法。"""
+
+def compress_block(data, quality):
+    """保持同一资源档的压缩参数，混合分包提高压缩级别会增加运行时解压开销。"""
     import brotli
     block = brotli.compress(data, quality=quality)
-    if budget and len(block) > budget:
-        block = min(block, brotli.compress(data, quality=10), key=len)
     if brotli.decompress(block) != data:
         raise ValueError("分包压缩校验失败")
     return block
