@@ -248,7 +248,8 @@ impl VisibilityTrack {
         let state = track.state();
         let mut part = commands.entity(entity);
         if track.keys.is_empty() {
-            part.insert(state);
+            // 对象池可能复用上一段带显隐动画的节点。
+            part.remove::<Self>().insert(state);
         } else {
             part.insert((state, track));
         }
@@ -269,4 +270,26 @@ pub fn animate_visibility(time: Res<Time>, mut parts: Query<(&mut VisibilityTrac
         track.elapsed += time.delta_secs();
         visible.set_if_neq(track.state());
     }
+}
+
+#[test]
+fn visibility_follows_own_cycle_and_detaches_on_reuse() {
+    let mut app = App::new();
+    app.init_resource::<Time>().add_systems(Update, animate_visibility);
+    let keys: Vec<PropertyKey> = serde_json::from_str("[[0,0,null,null],[0.5,1,null,null]]").unwrap();
+    let world = app.world_mut();
+    let entity = world.spawn_empty().id();
+    VisibilityTrack::attach(&mut world.commands(), entity, keys.into(), true, Some(1.));
+    world.flush();
+    assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Hidden));
+    for state in [Visibility::Inherited, Visibility::Hidden] {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
+        app.update();
+        assert_eq!(app.world().get::<Visibility>(entity), Some(&state));
+    }
+    VisibilityTrack::attach(&mut app.world_mut().commands(), entity, Arc::from([]), false, None);
+    app.world_mut().flush();
+    app.update();
+    assert!(app.world().get::<VisibilityTrack>(entity).is_none());
+    assert_eq!(app.world().get::<Visibility>(entity), Some(&Visibility::Hidden));
 }
