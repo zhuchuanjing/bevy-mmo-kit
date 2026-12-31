@@ -93,6 +93,11 @@ pub fn render_system(
 
     world.run_schedule(RenderGraph);
 
+    #[cfg(target_os = "macos")]
+    if world.contains_resource::<crate::view::window::late_drawable::LateWindowTargets>() {
+        world.run_schedule(crate::view::window::late_drawable::AcquireDrawable);
+    }
+
     {
         let render_device = world.resource::<RenderDevice>();
         let render_queue = world.resource::<RenderQueue>();
@@ -100,6 +105,8 @@ pub fn render_system(
         let mut encoder =
             render_device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 
+        #[cfg(target_os = "macos")]
+        crate::view::window::late_drawable::encode(world, screenshot_state, &mut encoder);
         crate::view::screenshot::submit_screenshot_commands(world, screenshot_state, &mut encoder);
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
