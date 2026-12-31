@@ -29,18 +29,17 @@ fn flags<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Vec<u8>, D::Erro
 }
 
 #[derive(Deserialize)]
-struct CollisionFrame {
-    #[serde(deserialize_with = "flags")]
-    flags: Vec<u8>,
+struct CollisionFrame<F = Run> {
+    flags: F,
     walls: Segment,
     support: Segment,
 }
 
 #[derive(Deserialize)]
-struct Frame {
+struct Frame<F = Run> {
     #[serde(flatten)]
-    original: CollisionFrame,
-    combined: Option<CollisionFrame>,
+    original: CollisionFrame<F>,
+    combined: Option<CollisionFrame<F>>,
     transform: [f32; 12],
     #[serde(default)]
     extra_transforms: Vec<[f32; 12]>,
@@ -53,7 +52,7 @@ struct Switch {
 }
 
 #[derive(Deserialize)]
-struct Gate {
+struct Gate<F = Run> {
     switch: Option<Switch>,
     #[serde(skip)]
     enabled: bool,
@@ -64,8 +63,8 @@ struct Gate {
     cells: Vec<usize>,
     #[serde(deserialize_with = "flags")]
     base: Vec<u8>,
-    open: Vec<Frame>,
-    close: Vec<Frame>,
+    open: Vec<Frame<F>>,
+    close: Vec<Frame<F>>,
     #[serde(skip)]
     opening: bool,
     #[serde(skip)]
@@ -198,15 +197,102 @@ impl Gate {
     }
 }
 
-#[derive(Deserialize)]
+// 帧文件保持原样。相同通行段只解码一次，帧内按原格序保存字节池偏移。
+// 末段允许不足 64 格，使用对应的 cells 长度读取，不补齐也不覆盖邻格。
+const BLOCK: usize = 64;
+struct Run {
+    len: usize,
+    offsets: Box<[u32]>,
+}
+
+impl Run {
+    fn write(&self, cells: &[usize], pool: &[u8], grid: &mut Blocking) -> bool {
+        let mut changed = false;
+        for (chunk, &offset) in cells.chunks(BLOCK).zip(&self.offsets) {
+            let start = offset as usize;
+            changed |= write_flags(chunk, &pool[start..start + chunk.len()], grid);
+        }
+        changed
+    }
+}
+
+#[derive(Default)]
+struct Decoder<'a> {
+    seen: HashMap<&'a str, u32>,
+    pool: Vec<u8>,
+}
+
+impl<'a> Decoder<'a> {
+    fn collision(&mut self, src: CollisionFrame<&'a str>) -> io::Result<CollisionFrame> {
+        let text = src.flags;
+        if !text.is_ascii() || text.len() % 2 != 0 {
+            return Err(io::Error::other("机关格编码长度错误"));
+        }
+        let len = text.len() / 2;
+        let mut offsets = Vec::with_capacity(len.div_ceil(BLOCK));
+        for i in (0..text.len()).step_by(BLOCK * 2) {
+            let part = &text[i..text.len().min(i + BLOCK * 2)];
+            let offset = if let Some(&offset) = self.seen.get(part) {
+                offset
+            } else {
+                let offset = u32::try_from(self.pool.len()).map_err(|_| io::Error::other("机关格字典过大"))?;
+                for j in (0..part.len()).step_by(2) {
+                    self.pool.push(u8::from_str_radix(&part[j..j+2], 16).map_err(io::Error::other)?);
+                }
+                self.seen.insert(part, offset);
+                offset
+            };
+            offsets.push(offset);
+        }
+        Ok(CollisionFrame { flags: Run { len, offsets: offsets.into_boxed_slice() }, walls: src.walls, support: src.support })
+    }
+
+    fn frames(&mut self, input: Vec<Frame<&'a str>>) -> io::Result<Vec<Frame>> {
+        input.into_iter().map(|f| Ok(Frame {
+            original: self.collision(f.original)?,
+            combined: f.combined.map(|c| self.collision(c)).transpose()?,
+            transform: f.transform,
+            extra_transforms: f.extra_transforms,
+        })).collect()
+    }
+}
+
 pub struct Gates {
     fps: u32,
     remove: [Segment; 2],
     gates: Vec<Gate>,
-    #[serde(default)]
     overlaps: Vec<Overlap>,
-    #[serde(skip)]
+    pool: Box<[u8]>,
     geometry: Vec<u8>,
+}
+
+impl<'de> Deserialize<'de> for Gates {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct File<'a> {
+            fps: u32,
+            remove: [Segment; 2],
+            #[serde(borrow)]
+            gates: Vec<Gate<&'a str>>,
+            #[serde(default)]
+            overlaps: Vec<Overlap>,
+        }
+        let doc = File::deserialize(reader)?;
+        let mut decoder = Decoder::default();
+        let mut gates = Vec::with_capacity(doc.gates.len());
+        for g in doc.gates {
+            gates.push(Gate {
+                switch: g.switch, index: g.index, object: g.object, extra_objects: g.extra_objects,
+                cells: g.cells, base: g.base,
+                open: decoder.frames(g.open).map_err(serde::de::Error::custom)?,
+                close: decoder.frames(g.close).map_err(serde::de::Error::custom)?,
+                enabled: false, opening: false, elapsed: None, tick: 0, applied: None, layer: Models::default(),
+            });
+        }
+        drop(decoder.seen);
+        Ok(Self { fps: doc.fps, remove: doc.remove, gates, overlaps: doc.overlaps,
+            pool: decoder.pool.into_boxed_slice(), geometry: Vec::new() })
+    }
 }
 
 pub(super) fn strip<const N: usize>(data: &mut Vec<u8>, removed: &[u8]) -> io::Result<()> {
@@ -274,7 +360,7 @@ impl Gates {
                     return Err(io::Error::other(format!("机关 {i} 帧无效")));
                 }
                 for c in std::iter::once(&f.original).chain(&f.combined) {
-                    if c.flags.len() != g.cells.len() {
+                    if c.flags.len != g.cells.len() {
                         return Err(io::Error::other(format!("机关 {i} 通行格数不符")));
                     }
                     c.walls.read(&geometry, 36)?;
@@ -361,7 +447,7 @@ impl Gates {
         for g in &mut self.gates {
             if g.applied != Some((g.opening, g.tick, g.enabled)) {
                 let f = g.collision(g.opening, g.tick, g.enabled);
-                changed |= write_flags(&g.cells, &f.flags, grid);
+                changed |= f.flags.write(&g.cells, &self.pool, grid);
                 let previous = g.applied.map(|(open, i, on)| g.collision(open, i, on));
                 if previous.is_none_or(|p| p.walls != f.walls || p.support != f.support) {
                     changed = true;
@@ -388,6 +474,25 @@ impl Gates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_runs_share_storage_and_keep_partial_tails() {
+        let a = "a5".repeat(BLOCK);
+        let b = "00".repeat(BLOCK);
+        let first = format!("{a}{a}1020");
+        let second = format!("{b}{a}1020");
+        let mut decoder = Decoder::default();
+        let input = |flags| CollisionFrame { flags, walls: Segment(0, 0), support: Segment(0, 0) };
+        let x = decoder.collision(input(first.as_str())).unwrap();
+        let y = decoder.collision(input(second.as_str())).unwrap();
+        assert_eq!(decoder.pool.len(), BLOCK * 2 + 2);
+        assert_eq!(&*x.flags.offsets, &[0, 0, 64]);
+        assert_eq!(&*y.flags.offsets, &[66, 0, 64]);
+        assert_eq!(x.flags.len, 130);
+        for bad in ["abc", "ZZ", "é"] {
+            assert!(decoder.collision(input(bad)).is_err());
+        }
+    }
     use serde_json::{Value, json};
 
     fn scene() -> (Value, Blocking) {

@@ -1,5 +1,5 @@
 //! 只管理显式登记的静态世界坐标网格。地形高度、寻路、屋顶和镜头遮挡均独立于网格。
-use super::{Detail, geometry};
+use super::{Detail, geometry, mesh_bytes};
 use crate::{scene::LandscapeChunk, scenery::pages::{Page, PageLoader, Pages, Streaming}};
 use std::{collections::HashMap, sync::Arc};
 use async_lock::Semaphore;
@@ -21,6 +21,13 @@ const PARALLEL_READS: usize = 8;
 // 只对有唯一跟随角色的场景分段。登录、预览和无角色的离线工具仍按所有相机提交。
 const START_RADIUS: f32 = 24.;
 const BACKGROUND_BATCH: usize = 6;
+const BUILD_TIME: std::time::Duration = std::time::Duration::from_millis(2);
+const BUILD_BYTES: usize = 1024 * 1024;
+
+// 只在完整网格之间停下。超过单帧预算的大块仍能单独前进，镜头静止时继续处理。
+fn exhausted(count: usize, bytes: usize, elapsed: std::time::Duration) -> bool {
+    count >= BACKGROUND_BATCH || bytes >= BUILD_BYTES || (count > 0 && elapsed >= BUILD_TIME)
+}
 
 struct Reads(Arc<Semaphore>);
 
@@ -273,9 +280,12 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
     let mut building = HashSet::new();
     let mut copies = Vec::new();
     let background = state.focus.is_some() && !state.entering;
+    let mut built = 0;
+    let mut bytes = 0;
+    let mut full = false;
+    let start = bevy::platform::time::Instant::now();
     state.waiting.retain(|&(_, id)| {
         // 网络和装配两个名额都满了，剩余实体原序保留，不再查询其所有页。
-        let full = background && jobs.len() >= BACKGROUND_BATCH;
         if full && state.requests.len() >= 2 * PARALLEL_READS { return true; }
         let chunk = get(id);
         let mut ready = true;
@@ -298,7 +308,18 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
                 return false;
             }
         }
-        jobs.push((id, chunk));
+        if background {
+            // 先完成就近的一个块，再以实际构建耗时和上传字节决定是否继续。读页独立补位。
+            let mesh = chunk.rebuild_with(&state.pages);
+            built += 1;
+            bytes += mesh_bytes(&mesh);
+            let handle = meshes.add(mesh);
+            if let Some((key, _)) = chunk.prototype() { state.instances.insert(key, handle.clone()); }
+            commands.entity(id).insert(Mesh3d(handle));
+            full = exhausted(built, bytes, start.elapsed());
+        } else {
+            jobs.push((id, chunk));
+        }
         false
     });
     for (id, key, mesh) in geometry::map_jobs(&jobs, |&(id, chunk)| {
@@ -317,6 +338,15 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
 mod tests {
     use super::*;
     use crate::{scene::spawn_terrain_chunks, view::MainCamera};
+
+    #[test]
+    fn background_limits_preserve_first_progress() {
+        assert!(!exhausted(0, 0, BUILD_TIME));
+        assert!(!exhausted(1, BUILD_BYTES - 1, std::time::Duration::ZERO));
+        assert!(exhausted(1, BUILD_BYTES, std::time::Duration::ZERO));
+        assert!(exhausted(1, 1, BUILD_TIME));
+        assert!(exhausted(BACKGROUND_BATCH, 6, std::time::Duration::ZERO));
+    }
 
     #[test]
     fn world_boxes_match_identity_obb_at_edges_without_far_culling() {

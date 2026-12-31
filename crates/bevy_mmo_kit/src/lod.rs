@@ -159,6 +159,12 @@ impl Kind {
     }
 }
 
+fn mesh_bytes(mesh: &Mesh) -> usize {
+    mesh.get_vertex_buffer_size() + mesh.get_index_buffer_bytes().map_or(0, <[u8]>::len)
+}
+
+const LOD_UPLOAD_BYTES: usize = 1024 * 1024;
+
 struct Levels {
     kind: Kind,
     mesh: [Handle<Mesh>; 3],
@@ -169,11 +175,12 @@ struct Levels {
 
 impl Levels {
     // 各档位只在实际选中时才提交给渲染世界，已上传的版本保留供切回。
-    fn select(&self, tier: usize, meshes: &mut Assets<Mesh>) -> &Handle<Mesh> {
+    fn select(&self, tier: usize, meshes: &mut Assets<Mesh>, uploaded: &mut usize) -> &Handle<Mesh> {
         let handle = &self.mesh[tier];
         if tier != 0 && *handle != self.mesh[0] {
             let slot = usize::from(*handle != self.mesh[1]);
             if let Some(mesh) = self.pending.lock().unwrap()[slot].take() {
+                *uploaded += mesh_bytes(&mesh);
                 meshes.insert(handle, mesh).expect("LOD 网格的保留句柄失效");
             }
         }
@@ -388,6 +395,7 @@ fn switch(
     let shadows = sun.iter().any(|light| light.shadow_maps_enabled);
     let under_load = effect_level.is_some_and(|level| *level != crate::post::EffectLevel::default());
     let current = Some((eye, scale_squared, shadows, under_load));
+    let mut uploaded = 0;
     if view.camera != current {
         view.camera = current;
         view.revision += 1;
@@ -444,6 +452,17 @@ fn switch(
             continue;
         };
         let separate = independent_shadow && levels.mesh[visual] != levels.mesh[shadow];
+        // 近景恢复、角色、已上传的档位和阴影关闭不等待预算。延期时沿用较精细的网格，
+        // 不更新视图版本，下一帧即使相机没动也会重试。主网格和投影始终成对切换。
+        if uploaded >= LOD_UPLOAD_BYTES && chunk.is_some() && kind != Kind::Actor
+            && visual >= detail.tier && shadow >= detail.shadow
+            && (visual != detail.tier || shadow != detail.shadow)
+        {
+            let pending = levels.pending.lock().unwrap();
+            let needs = |tier: usize| levels.mesh[tier] != levels.mesh[0]
+                && pending[usize::from(levels.mesh[tier] != levels.mesh[1])].is_some();
+            if needs(visual) || (separate && needs(shadow)) { continue; }
+        }
         if was_visible && kind != Kind::Actor {
             detail.static_view = view.revision;
         }
@@ -451,7 +470,7 @@ fn switch(
             continue;
         }
         let levels = &detail.levels;
-        let selected = levels.select(visual, &mut meshes);
+        let selected = levels.select(visual, &mut meshes, &mut uploaded);
         if mesh.0 != *selected {
             mesh.0 = selected.clone();
             if let Some(edge) = outline && let Ok((mut outline_mesh, _)) = proxies.get_mut(edge.0) {
@@ -465,7 +484,7 @@ fn switch(
                 commands.entity(id).remove::<NotShadowCaster>();
             }
         } else {
-            let caster = levels.select(shadow, &mut meshes);
+            let caster = levels.select(shadow, &mut meshes, &mut uploaded);
             if let Some(proxy) = detail.proxy {
                 if let Ok((mut mesh, _)) = proxies.get_mut(proxy) {
                     mesh.set_if_neq(Mesh3d(caster.clone()));
@@ -574,7 +593,10 @@ mod tests {
         let mut meshes = Assets::<Mesh>::default();
         let medium = meshes.reserve_handle();
         let far = meshes.reserve_handle();
-        let new_mesh = || Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        let new_mesh = || Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0f32; 3]; 3])
+            .with_inserted_indices(bevy::mesh::Indices::U16(vec![0,1,2]));
+        let mut uploaded = 0;
         let levels = Levels {
             kind: Kind::Ground,
             mesh: [meshes.add(new_mesh()), medium.clone(), far.clone()],
@@ -583,11 +605,13 @@ mod tests {
             half: Vec3::ONE,
         };
         assert_eq!(meshes.len(), 1);
-        assert_eq!(*levels.select(2, &mut meshes), far);
+        assert_eq!(*levels.select(2, &mut meshes, &mut uploaded), far);
+        assert_eq!(uploaded, 42);
         assert!(meshes.get(&medium).is_none());
         assert_eq!(meshes.len(), 2);
-        assert_eq!(*levels.select(1, &mut meshes), medium);
-        levels.select(2, &mut meshes);
+        assert_eq!(*levels.select(1, &mut meshes, &mut uploaded), medium);
+        levels.select(2, &mut meshes, &mut uploaded);
+        assert_eq!(uploaded, 84);
         assert_eq!(meshes.len(), 3);
     }
 
