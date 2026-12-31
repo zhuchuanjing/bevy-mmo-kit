@@ -219,7 +219,16 @@ impl Models {
         (p / 4.).floor().as_ivec2()
     }
 
-    pub fn read(raw: &[u8], surfaces: &[u8], [w, h]: [usize; 2]) -> io::Result<Self> {
+    pub fn read(raw: &[u8], surfaces: &[u8], size: [usize; 2]) -> io::Result<Self> {
+        Self::decode(raw, surfaces, size, false)
+    }
+
+    // 活动层只展开当帧引用的段。移除时要精确恢复桶尾，不能让常驻的分区索引持有动态面。
+    pub(super) fn read_layer(raw: &[u8], surfaces: &[u8], size: [usize; 2]) -> io::Result<Self> {
+        Self::decode(raw, surfaces, size, true)
+    }
+
+    fn decode(raw: &[u8], surfaces: &[u8], [w, h]: [usize; 2], dynamic: bool) -> io::Result<Self> {
         if raw.starts_with(WALL_INDEX) || surfaces.starts_with(SUPPORT_INDEX) {
             let directory = pages::Index::read(raw, surfaces, [w, h])?;
             return Ok(Self { directory: Some(Box::new(directory)), ..Default::default() });
@@ -252,7 +261,7 @@ impl Models {
         if !indexed {
             for bucket in result.walls.values_mut() { bucket.pack(); }
         }
-        if let Some(pages) = support_index::tiles(surfaces, w, h)? {
+        if !dynamic && let Some(pages) = support_index::tiles(surfaces, w, h)? {
             result.triangles = pages.iter().map(|(&cell, tile)| (cell, Bucket {
                 support: Some(tile.clone()), ..Default::default()
             })).collect();

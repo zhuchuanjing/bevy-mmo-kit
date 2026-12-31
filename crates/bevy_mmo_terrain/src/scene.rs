@@ -43,18 +43,24 @@ impl LandscapeChunk {
     }
 
     pub fn pages(&self) -> impl Iterator<Item = Page> + '_ {
-        self.parts.iter().filter_map(|part| match part {
-            BuildMesh::Stream(instance) => Some(instance.page()),
-            BuildMesh::Stems(page, _) => Some(*page),
-            BuildMesh::Height(entry, _) => entry.map(|v| v.0),
-            _ => None,
-        })
+        self.parts.iter().flat_map(|part| match part {
+            BuildMesh::Stream(instance) => [instance.geometry_page().filter(|p| *p != instance.page()), Some(instance.page())],
+            BuildMesh::Stems(page, _) => [Some(*page), None],
+            BuildMesh::Height(entry, _) => [entry.map(|v| v.0), None],
+            _ => [None, None],
+        }).flatten()
+    }
+
+    /// 由按空间页加载的实例创建独立地块，视野与阴影均使用原网格的包围盒。
+    pub fn spatial(instance: Instance) -> Self {
+        let (lo, hi) = instance.extent().expect("需要空间分块地物");
+        Self { bounds: Aabb::from_min_max(lo, hi), parts: vec![BuildMesh::Stream(instance)], compact_colors: false }
     }
 
     /// 用共用拓扑对实例候选分组，最终提交前仍需匹配材质和当前分档。
     pub fn topology(&self) -> Option<&[u8]> {
         match self.parts.as_slice() {
-            [BuildMesh::Stream(instance)] if instance.prototype.is_none() => Some(instance.topology()),
+            [BuildMesh::Stream(instance)] if instance.prototype.is_none() && !instance.topology().is_empty() => Some(instance.topology()),
             _ => None,
         }
     }
@@ -502,7 +508,7 @@ pub trait Sources {
     fn grass_heights(&self) -> Option<(std::sync::Arc<[f32]>, [usize; 2])> { None }
 
     /// 只在装配时访问原始静态网格。游戏按场景标记屋顶，在合批和生成 LOD 之前投影。
-    /// MSP1 分块装配时这里只提供世界坐标和三角形，材质属性尚未下载。
+    /// 只在常驻几何上调用。MSP2 打包时须标记要求同步读取三角面的批次。
     fn static_mesh(&mut self, _batch: &Batch, _mesh: &Mesh) {}
 
     /// 载入一张场景颜色贴图。`cutoff` 非空时按该阈值准备裁切透明度。
@@ -553,7 +559,7 @@ pub fn spawn_props_with_batching(
     let mut crowns = HashMap::new();
     let mut surface_batches = StaticBatches::default();
     let mut crown_batches = StaticBatches::default();
-    let mut stream = bytes.starts_with(b"MSP1").then(|| {
+    let mut stream = (bytes.starts_with(b"MSP1") || bytes.starts_with(b"MSP2")).then(|| {
         assert!(sources.partitioned(), "地物分块需要启用分区加载");
         Reader::new(bytes, props.batches.len()).unwrap_or_else(|e| panic!("{} {e}", props.name))
     });
@@ -562,12 +568,13 @@ pub fn spawn_props_with_batching(
         let before = bytes;
         let fixed = b.gate.is_none() && b.moving_gate.is_none() && matches!(b.mode, Mode::Opaque | Mode::Mask);
         let crown = b.mode == Mode::Mask && matches!(look.lighting, -1. | -2.);
-        let (mut mesh, instance) = if let Some(reader) = &mut stream {
-            reader.read(b.vertices, b.indices, fixed, !crown)
+        let (mesh, instance) = if let Some(reader) = &mut stream {
+            reader.read_part(b.vertices, b.indices, fixed, !crown)
         } else {
-            scenery::decode(&mut bytes, b.vertices, b.indices, fixed).map(|mesh| (mesh, None))
+            scenery::decode(&mut bytes, b.vertices, b.indices, fixed).map(|mesh| (Some(mesh), None))
         }.unwrap_or_else(|e| panic!("{} 贴图 {}：{e}", props.name, b.texture));
         if b.mode == Mode::Water {
+            let mut mesh = mesh.expect("水面不参与静态分块");
             mesh.generate_tangents().expect("水面缺少有效 UV 或法线");
             let mut water = b.water.clone().unwrap_or_else(|| panic!("{} 贴图 {} 的水面缺少水材质参数，请重新转换地图", props.name, b.texture));
             water.texture = b.texture;
@@ -580,16 +587,29 @@ pub fn spawn_props_with_batching(
         let cutoff = b.cutoff.unwrap_or(DEFAULT_CUTOFF);
         let transparent = matches!(b.mode, Mode::Blend | Mode::Waterfall);
         if let Some(source) = &instance {
-            sight.defer(&mesh, source, crown);
+            if let Some(mesh) = &mesh {
+                sight.defer(mesh, source, crown);
+            } else {
+                sight.spatial(source, crown);
+            }
         } else {
-            sight.include(&mesh, b, look);
+            sight.include(mesh.as_ref().unwrap(), b, look);
         }
-        if fixed { sources.static_mesh(b, &mesh); }
+        if fixed && let Some(mesh) = &mesh { sources.static_mesh(b, mesh); }
         let static_prop = batch_static && fixed && instance.as_ref().is_none_or(|i| i.prototype.is_none());
         let rebuild = encoder.as_mut().filter(|_| fixed).map(|encoder| {
             let packed = encoder.pack(&before[..before.len() - bytes.len()], b.vertices, b.indices);
             BuildMesh::Local(Box::new(move || packed.mesh()))
         }).or_else(|| instance.map(BuildMesh::Stream));
+        let (geometry, bounds) = if let Some(mesh) = mesh {
+            let bounds = (static_prop || rebuild.is_some()).then(|| mesh.get_aabb()).flatten();
+            (Geometry::new(mesh, rebuild.filter(|_| bounds.is_some())), bounds)
+        } else {
+            let Some(BuildMesh::Stream(source)) = rebuild else { unreachable!() };
+            let (lo, hi) = source.extent().unwrap();
+            let part = Geometry::Deferred { vertices: source.vertices, parts: vec![BuildMesh::Stream(source)] };
+            (part, Some(Aabb::from_min_max(lo, hi)))
+        };
         if crown {
             // 同一个树冠图集被多个材质复用。前向、深度与阴影均要读各自的裁切阈值。
             let mat = crowns.entry((b.texture, cutoff.to_bits())).or_insert_with(|| {
@@ -598,9 +618,9 @@ pub fn spawn_props_with_batching(
                 foliage.add(Grass::crown(diffuse, props.light.clone(), coverage, look.lighting, cutoff))
             });
             if static_prop {
-                crown_batches.insert(mesh, mat, rebuild);
+                crown_batches.insert(geometry, mat, bounds);
             } else {
-                spawn_batch(commands, meshes, mesh, mat.clone(), rebuild);
+                geometry.spawn(commands, meshes, mat.clone(), bounds);
             }
             continue;
         }
@@ -633,10 +653,10 @@ pub fn spawn_props_with_batching(
             })
         });
         if static_prop {
-            surface_batches.insert(mesh, mat, rebuild);
+            surface_batches.insert(geometry, mat, bounds);
             continue;
         }
-        let mut prop = spawn_batch(commands, meshes, mesh, mat.clone(), rebuild);
+        let mut prop = geometry.spawn(commands, meshes, mat.clone(), bounds);
         if let Some(gate) = &b.gate {
             prop.insert(gate.clone());
         }
@@ -798,18 +818,17 @@ impl<M: Material> Default for StaticBatches<M> {
 }
 
 impl<M: Material> StaticBatches<M> {
-    fn insert(&mut self, mesh: Mesh, material: &Handle<M>, build: Option<BuildMesh>) {
+    fn insert(&mut self, geometry: Geometry, material: &Handle<M>, bounds: Option<Aabb>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.insert_in_cell(mesh, material, 80., 64., build);
+        self.insert_geometry(geometry, material, 80., 64., bounds);
         #[cfg(target_arch = "wasm32")]
-        self.insert_nearby(mesh, material, build);
+        self.insert_nearby(geometry, material, bounds);
     }
 
     // 已解码的同材质静态网格只合并提交，原三角面、索引、颜色和两套 UV 保持不变。
     // 检查相邻格子，避免格线把近邻拆成两次绘制。包围盒仍限制可见性和索引宽度。
     #[cfg(target_arch = "wasm32")]
-    fn insert_nearby(&mut self, mesh: Mesh, material: &Handle<M>, build: Option<BuildMesh>) {
-        let bounds = mesh.get_aabb();
+    fn insert_nearby(&mut self, geometry: Geometry, material: &Handle<M>, bounds: Option<Aabb>) {
         if let Some(bounds) = bounds.filter(|bounds| (bounds.half_extents * 2.).max_element() <= 80.) {
             let cell = (Vec2::new(bounds.center.x, bounds.center.z) / 48.).floor().as_ivec2();
             let mut best = None;
@@ -822,7 +841,7 @@ impl<M: Material> StaticBatches<M> {
                         let min = previous.min().min(bounds.min());
                         let max = previous.max().max(bounds.max());
                         let size = max - min;
-                        if size.max_element() > 80. || batch.vertices() + mesh.count_vertices() > u16::MAX as usize {
+                        if size.max_element() > 80. || batch.vertices() + geometry.vertices() > u16::MAX as usize {
                             continue;
                         }
                         let score = size.length_squared();
@@ -834,14 +853,14 @@ impl<M: Material> StaticBatches<M> {
             }
             if let Some((index, bounds, _)) = best {
                 let (batch, _, extent) = &mut self.pending[index];
-                batch.merge_batch(Geometry::new(mesh, build));
+                batch.merge_batch(geometry);
                 *extent = Some(bounds);
                 self.merged += 1;
                 return;
             }
             self.nearby.entry((material.id(), cell)).or_default().push(self.pending.len());
         }
-        self.pending.push((Geometry::new(mesh, build.filter(|_| bounds.is_some())), material.clone(), bounds));
+        self.pending.push((geometry, material.clone(), bounds));
     }
 
     fn insert_in_cell(&mut self, mesh: Mesh, material: &Handle<M>, cell_width: f32, max_span: f32, build: Option<BuildMesh>) {
@@ -1151,10 +1170,14 @@ mod tests {
         let original_vertices = original.count_vertices();
         let index_count = original.indices().unwrap().len();
         let mut batches = StaticBatches::default();
-        batches.insert(original, &first, None);
-        batches.insert(adjacent, &first, None);
-        batches.insert(make_mesh(8.), &other, None);
-        batches.insert(make_mesh(72.), &first, None);
+        let insert = |batches: &mut StaticBatches<_>, mesh: Mesh, mat: &Handle<_>| {
+            let bounds = mesh.get_aabb();
+            batches.insert(Geometry::Ready(mesh), mat, bounds);
+        };
+        insert(&mut batches, original, &first);
+        insert(&mut batches, adjacent, &first);
+        insert(&mut batches, make_mesh(8.), &other);
+        insert(&mut batches, make_mesh(72.), &first);
         assert_eq!(batches.pending.len(), 3);
         assert_eq!(batches.merged, 1);
         let (Geometry::Ready(combined), _, _) = &batches.pending[0] else { panic!("测试网格未装配") };
@@ -1234,7 +1257,7 @@ mod tests {
         for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft, Shape::CompactTuft] {
             let (Geometry::Deferred { parts, .. }, bounds) = grass_page(&row, 1, shape, Vec2::ZERO, size, heights.clone(), [2,2]) else { panic!() };
             let block = LandscapeChunk { bounds, parts, compact_colors: false };
-            let pages = Pages::from([(block.pages().next().unwrap(), data.clone())]);
+            let pages = Pages::from([(block.pages().next().unwrap(), data.clone().into())]);
             let original = grass::mesh(seeds.into_iter(), Vec2::ZERO, size, shape, |p| {
                 ground_mesh::height(&heights, [2,2], Vec2::new(p.x, -p.z) / size)
             });

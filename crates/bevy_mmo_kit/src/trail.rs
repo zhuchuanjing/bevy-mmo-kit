@@ -99,8 +99,21 @@ impl Framing {
         eye: Vec3,
         dt: f32,
     ) -> (Vec3, Vec3) {
+        self.try_place(sight, ground, solids, center, eye, dt).expect("镜头遮挡页未就绪")
+    }
+
+    /// 尚未拿到当前通道内的完整三角面时，不推进镜头平滑状态。
+    pub fn try_place(
+        &mut self,
+        sight: &crate::scene::Sight,
+        ground: &crate::ground::Ground,
+        solids: &crate::camera_probe::Occluders,
+        center: Vec3,
+        eye: Vec3,
+        dt: f32,
+    ) -> Option<(Vec3, Vec3)> {
         let mut state = self.clone();
-        let mut best = state.clear(sight, ground, solids, center, eye, dt);
+        let mut best = state.clear(sight, ground, solids, center, eye, dt)?;
         let mut focus = center;
         // 原地图的可行走路线偶尔紧贴草垛或檐口。胸口处四面受阻时，
         // 对头部和腰部重新求解，并检查调整后的视线，不允许镜头停在墙后。
@@ -111,9 +124,9 @@ impl Framing {
                 let proposed = eye + Vec3::Y * h;
                 let end = ground.probe(solids, aim, proposed).unwrap_or(proposed);
                 let mut trial = Self::default();
-                let camera = trial.clear(sight, ground, solids, aim, end, dt);
-                if (camera.distance(aim) > best.distance(focus) || sight.clearance(focus, best) + 0.001 < best.distance(focus))
-                    && sight.clearance(aim, camera) + 0.001 >= camera.distance(aim)
+                let camera = trial.clear(sight, ground, solids, aim, end, dt)?;
+                if (camera.distance(aim) > best.distance(focus) || sight.try_clearance(focus, best)? + 0.001 < best.distance(focus))
+                    && sight.try_clearance(aim, camera)? + 0.001 >= camera.distance(aim)
                 {
                     state = trial;
                     best = camera;
@@ -125,20 +138,20 @@ impl Framing {
             }
         }
         *self = state;
-        (best, focus)
+        Some((best, focus))
     }
 
-    fn clear(&mut self, sight: &crate::scene::Sight, ground: &crate::ground::Ground, solids: &crate::camera_probe::Occluders, center: Vec3, eye: Vec3, dt: f32) -> Vec3 {
+    fn clear(&mut self, sight: &crate::scene::Sight, ground: &crate::ground::Ground, solids: &crate::camera_probe::Occluders, center: Vec3, eye: Vec3, dt: f32) -> Option<Vec3> {
         let arm = eye - center;
         let distance = arm.length();
         if distance < 0.01 {
             self.previous = None;
-            return eye;
+            return Some(eye);
         }
         let prev = self.previous.filter(|(p, _, _)| p.distance_squared(center) < 4.);
         let yaw = arm.x.atan2(arm.z);
         let mut direction = arm / distance;
-        let mut length = sight.clearance(center, eye);
+        let mut length = sight.try_clearance(center, eye)?;
         let mut selected = 0;
         // 仅在原方向将挤到人物身上时换角。先尝试上抬，再尝试左右。每个候选仍检测地形、墙和动态门。
         let minimum = distance.min(3.15);
@@ -160,7 +173,7 @@ impl Framing {
                 };
                 let alt = center + crate::camera::offset(yaw + turn, pitch, distance);
                 let candidate = ground.probe(solids, center, alt).unwrap_or(alt);
-                let free = sight.clearance(center, candidate).min(distance);
+                let free = sight.try_clearance(center, candidate)?.min(distance);
                 let value = free + if i == last && free >= minimum { 0.55 } else { 0. };
                 if value > score {
                     selected = i;
@@ -177,6 +190,6 @@ impl Framing {
             length = length.min(old + dt.clamp(0., 0.1) * 7.);
         }
         self.previous = Some((center, length, selected));
-        center + direction * length.max(distance.min(0.55))
+        Some(center + direction * length.max(distance.min(0.55)))
     }
 }

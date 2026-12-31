@@ -159,7 +159,8 @@ pub(super) fn update(
     });
     let keys = || views().map(|(_, t, p, _)| (*t, p.get_clip_from_view()));
     let focus = targets.single().ok().map(|t| t.translation.xz());
-    let same_focus = if last.entering { last.focus == focus } else { last.focus.is_some() == focus.is_some() };
+    // 切图或瞬移时相机可能正在等新位置的遮挡页，不能只依据上帧相机跳过更新。
+    let same_focus = last.focus == focus;
     let same_view = !dropped && same_focus && !last.prefetch_next
         && last.cameras.iter().copied().eq(keys()) && last.shadows.iter().copied().eq(shadows());
     // Added 是逐实体过滤。跑图时已经要重算可见块，无需额外扫描所有分区。
@@ -264,7 +265,7 @@ fn assemble<'a>(commands: &mut Commands, meshes: &mut ResMut<Assets<Mesh>>, stat
         let Some(result) = block_on(poll_once(task)) else { return true };
         match result {
             Ok(bytes) => {
-                state.pages.insert(*page, bytes);
+                state.pages.insert(*page, bytes.into());
                 state.failures.remove(page);
             }
             Err(error) => {

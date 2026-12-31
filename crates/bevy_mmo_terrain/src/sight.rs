@@ -58,6 +58,11 @@ impl Sight {
         self.pieces.push(Piece { lo, hi, leaf, source: source.clone() });
     }
 
+    pub(crate) fn spatial(&mut self, source: &Instance, leaf: bool) {
+        let (lo, hi) = source.extent().unwrap();
+        self.pieces.push(Piece { lo, hi, leaf, source: source.clone() });
+    }
+
     pub fn finish(&mut self) {
         self.direct.finish();
         self.tree.clear();
@@ -91,9 +96,14 @@ impl Sight {
 
     /// 粗筛只排除不可能相交的物件，仍以原三角面和完整镜头通道判距。
     pub fn clearance(&self, center: Vec3, eye: Vec3) -> f32 {
+        self.try_clearance(center, eye).expect("空间遮挡尚未就绪，请等待地物几何")
+    }
+
+    /// 空间页尚未装配时保留上一帧的已校验机位，不能把缺页视为无遮挡。
+    pub fn try_clearance(&self, center: Vec3, eye: Vec3) -> Option<f32> {
         let mut result = self.direct.clearance(center, eye);
         if self.tree.is_empty() || result == 0. || center.distance_squared(eye) < 0.001 * 0.001 {
-            return result;
+            return Some(result);
         }
         let distance = center.distance(eye);
         // 正交的左右和上下外扩量之和覆盖整个渐扩通道，留出浮点舍入余量。
@@ -120,21 +130,24 @@ impl Sight {
             for id in node.faces.clone() {
                 let part = &self.pieces[id];
                 if misses(part.lo, part.hi) { continue; }
-                let local = cache.ready.entry(id).or_insert_with(|| {
-                    let (points, indices) = part.source.world_geometry();
-                    let mut local = Triangles {
-                        leaves: vec![part.leaf; points.len()],
-                        points: points.into_iter().map(Vec3::from_array).collect(),
-                        faces: indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
-                        nodes: Vec::new(),
-                    };
-                    local.finish();
-                    local
-                });
+                let local = match cache.ready.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let (points, indices) = part.source.world_geometry()?;
+                        let mut local = Triangles {
+                            leaves: vec![part.leaf; points.len()],
+                            points: points.into_iter().map(Vec3::from_array).collect(),
+                            faces: indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+                            nodes: Vec::new(),
+                        };
+                        local.finish();
+                        e.insert(local)
+                    }
+                };
                 result = result.min(local.clearance(center, eye));
             }
         }
-        result
+        Some(result)
     }
 }
 
@@ -282,6 +295,52 @@ fn clip(tri: [Vec3; 3], x: f32, y: f32, distance: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_sight_shares_the_page_and_releases_it() {
+        use crate::scenery::pages::{Reader, Pages};
+        use sha2::{Sha256, Digest};
+        let mut data = vec![0; 42];
+        let mut geom = Vec::new();
+        for n in [0u16,0,0, 2,0,0, 1,2,0, 0,1,2] { geom.extend(n.to_le_bytes()); }
+        let mut bytes = b"MSP2".to_vec();
+        for n in [1u32, 2, 1] { bytes.extend(n.to_le_bytes()); }
+        for v in [&data, &geom] {
+            bytes.extend(Sha256::digest(v));
+            bytes.extend((v.len() as u32).to_le_bytes());
+        }
+        for n in [0u32, 3,0,0,0,0,20,3] { bytes.extend(n.to_le_bytes()); }
+        for v in [-1f32, -1., 2., 1.] { bytes.extend(v.to_le_bytes()); }
+        bytes.extend([0;56]);
+        bytes.extend(1u32.to_le_bytes());
+        let offset = bytes.len();
+        bytes.extend(0u32.to_le_bytes());
+        for x in [-1f32,-1.,2.,1.,1.,2.] { bytes.extend(x.to_le_bytes()); }
+        let mut stream = Reader::new(&bytes, 1).unwrap();
+        let (mesh, instance) = stream.read_part(3,3,true,true).unwrap();
+        stream.finish().unwrap();
+        assert!(mesh.is_none());
+        let source = instance.unwrap();
+        let mut sight = Sight::default();
+        sight.spatial(&source, false);
+        sight.finish();
+        let view = || sight.try_clearance(Vec3::ZERO, Vec3::Z * 5.);
+        assert!(view().is_none());
+        let page = source.geometry_page().unwrap();
+        page.validate(&geom).unwrap();
+        data[0] = 1;
+        assert!(source.page().validate(&data).is_err());
+        data[0] = 0;
+        let pages = Pages::from([(source.page(), data.into()), (page, geom.into())]);
+        assert_eq!(source.mesh(&pages).count_vertices(), 3);
+        assert!((view().unwrap() - 1.76).abs() < 0.0001);
+        drop(pages);
+        let far = Vec3::X * 100.;
+        assert_eq!(sight.try_clearance(far, far + Vec3::Z * 5.), Some(5.));
+        assert!(view().is_none());
+        bytes[offset] = 1;
+        assert!(Reader::new(&bytes, 1).unwrap().read_part(3,3,true,true).is_err());
+    }
 
     #[test]
     fn lazy_sight_keeps_world_positions_and_evicts_after_teleport() {

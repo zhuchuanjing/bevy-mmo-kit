@@ -11,6 +11,16 @@ use std::{
 struct Segment(usize, usize);
 
 impl Segment {
+    fn support_bytes(self, source: &[u8]) -> io::Result<&[u8]> {
+        let data = self.read(source, 1)?;
+        if data.starts_with(b"\xff\xff\xff\xffSRF1") {
+            if data.len() < 20 { return Err(io::Error::other("机关支撑面头截断")); }
+            Ok(data)
+        } else {
+            self.read(source, 44)
+        }
+    }
+
     fn read(self, source: &[u8], stride: usize) -> io::Result<&[u8]> {
         if self.1 % stride == 0 && self.0 <= source.len() && self.1 <= source.len() - self.0 {
             Ok(&source[self.0..self.0 + self.1])
@@ -149,7 +159,7 @@ impl Overlap {
         if let Some(&[walls, support]) = self.geometry.get(state)
             && self.applied.map(|previous| self.geometry[previous]) != Some([walls, support])
         {
-            self.layer = Models::read(walls.read(geometry, 36)?, support.read(geometry, 44)?, size)?;
+            self.layer = Models::read_layer(walls.read(geometry, 36)?, support.support_bytes(geometry)?, size)?;
             changed = true;
         }
         self.applied = Some(state);
@@ -218,6 +228,7 @@ impl Run {
 
 #[derive(Default)]
 struct Decoder<'a> {
+    index: Option<&'a [u8]>,
     seen: HashMap<&'a str, u32>,
     pool: Vec<u8>,
 }
@@ -225,6 +236,22 @@ struct Decoder<'a> {
 impl<'a> Decoder<'a> {
     fn collision(&mut self, src: CollisionFrame<&'a str>) -> io::Result<CollisionFrame> {
         let text = src.flags;
+        if let Some(bytes) = &mut self.index {
+            let len = text.parse::<usize>().map_err(io::Error::other)?;
+            let n = len.div_ceil(BLOCK);
+            let (rows, rest) = bytes.split_at_checked(n * 4).ok_or_else(|| io::Error::other("机关通行段索引截断"))?;
+            *bytes = rest;
+            let mut offsets = Vec::with_capacity(n);
+            for (i, row) in rows.chunks_exact(4).enumerate() {
+                let offset = u32::from_le_bytes(row.try_into().unwrap());
+                let width = (len - i * BLOCK).min(BLOCK);
+                if (offset as usize).checked_add(width).is_none_or(|end| end > self.pool.len()) {
+                    return Err(io::Error::other("机关通行段越界"));
+                }
+                offsets.push(offset);
+            }
+            return Ok(CollisionFrame { flags: Run { len, offsets: offsets.into_boxed_slice() }, walls: src.walls, support: src.support });
+        }
         if !text.is_ascii() || text.len() % 2 != 0 {
             return Err(io::Error::other("机关格编码长度错误"));
         }
@@ -266,28 +293,55 @@ pub struct Gates {
     geometry: Vec<u8>,
 }
 
+#[derive(Deserialize)]
+struct File<'a> {
+    fps: u32,
+    remove: [Segment; 2],
+    #[serde(borrow)]
+    gates: Vec<Gate<&'a str>>,
+    #[serde(default)]
+    overlaps: Vec<Overlap>,
+}
+
 impl<'de> Deserialize<'de> for Gates {
     fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct File<'a> {
-            fps: u32,
-            remove: [Segment; 2],
-            #[serde(borrow)]
-            gates: Vec<Gate<&'a str>>,
-            #[serde(default)]
-            overlaps: Vec<Overlap>,
+        Self::decode(File::deserialize(reader)?, Decoder::default()).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Gates {
+    // GFR1 是可再生成的运行缓存。元数据保留变换、开关及组合帧，通行段离线去重。
+    fn parse(raw: &[u8], geometry: &[u8]) -> io::Result<Self> {
+        use sha2::{Sha256, Digest};
+        if !raw.starts_with(b"GFR1") {
+            return Ok(serde_json::from_slice(raw)?);
         }
-        let doc = File::deserialize(reader)?;
-        let mut decoder = Decoder::default();
+        let invalid = || io::Error::other("机关帧缓存长度或几何摘要不符");
+        let (head, body) = raw.split_at_checked(48).ok_or_else(invalid)?;
+        let size = |i| u32::from_le_bytes(head[i..i+4].try_into().unwrap()) as usize;
+        let (meta, body) = body.split_at_checked(size(4)).ok_or_else(invalid)?;
+        let (index, pool) = body.split_at_checked(size(8)).ok_or_else(invalid)?;
+        if pool.len() != size(12) || Sha256::digest(geometry)[..] != head[16..] {
+            return Err(invalid());
+        }
+        Self::decode(serde_json::from_slice(meta)?, Decoder {
+            index: Some(index), pool: pool.to_vec(), seen: HashMap::new(),
+        })
+    }
+
+    fn decode<'a>(doc: File<'a>, mut decoder: Decoder<'a>) -> io::Result<Self> {
         let mut gates = Vec::with_capacity(doc.gates.len());
         for g in doc.gates {
             gates.push(Gate {
                 switch: g.switch, index: g.index, object: g.object, extra_objects: g.extra_objects,
                 cells: g.cells, base: g.base,
-                open: decoder.frames(g.open).map_err(serde::de::Error::custom)?,
-                close: decoder.frames(g.close).map_err(serde::de::Error::custom)?,
+                open: decoder.frames(g.open)?,
+                close: decoder.frames(g.close)?,
                 enabled: false, opening: false, elapsed: None, tick: 0, applied: None, layer: Models::default(),
             });
+        }
+        if decoder.index.is_some_and(|rest| !rest.is_empty()) {
+            return Err(io::Error::other("机关缓存含多余通行段"));
         }
         drop(decoder.seen);
         Ok(Self { fps: doc.fps, remove: doc.remove, gates, overlaps: doc.overlaps,
@@ -332,7 +386,7 @@ impl Gates {
         surfaces: &mut Vec<u8>,
         count: usize,
     ) -> io::Result<Self> {
-        let mut doc: Self = serde_json::from_slice(raw)?;
+        let mut doc = Self::parse(raw, &geometry)?;
         if doc.gates.len() != count || !(1..=240).contains(&doc.fps) {
             return Err(io::Error::other("场景机关数量或采样率不符"));
         }
@@ -364,7 +418,7 @@ impl Gates {
                         return Err(io::Error::other(format!("机关 {i} 通行格数不符")));
                     }
                     c.walls.read(&geometry, 36)?;
-                    c.support.read(&geometry, 44)?;
+                    c.support.support_bytes(&geometry)?;
                 }
             }
             g.set(0, true);
@@ -375,7 +429,7 @@ impl Gates {
             }
             for &[walls, support] in &overlap.geometry {
                 walls.read(&geometry, 36)?;
-                support.read(&geometry, 44)?;
+                support.support_bytes(&geometry)?;
             }
         }
         super::collision::strip_walls(walls, doc.remove[0].read(&geometry, 36)?)?;
@@ -451,9 +505,9 @@ impl Gates {
                 let previous = g.applied.map(|(open, i, on)| g.collision(open, i, on));
                 if previous.is_none_or(|p| p.walls != f.walls || p.support != f.support) {
                     changed = true;
-                    g.layer = Models::read(
+                    g.layer = Models::read_layer(
                         f.walls.read(&self.geometry, 36)?,
-                        f.support.read(&self.geometry, 44)?,
+                        f.support.support_bytes(&self.geometry)?,
                         [width * 2, height * 2],
                     )?;
                 }
@@ -514,6 +568,36 @@ mod tests {
 
     fn load(scene: &Value, grid: &Blocking) -> io::Result<Gates> {
         Gates::read(&serde_json::to_vec(scene)?, vec![], grid, &mut vec![], &mut vec![], 1)
+    }
+
+    #[test]
+    fn indexed_frames_validate_boundaries_and_geometry_pairing() {
+        use sha2::{Digest, Sha256};
+        let (mut doc, grid) = scene();
+        let mut runs = Vec::new();
+        for name in ["open", "close"] {
+            for frame in doc["gates"][0][name].as_array_mut().unwrap() {
+                for kind in ["flags", "combined"] {
+                    let flag = if kind == "flags" { &mut frame[kind] } else { &mut frame[kind]["flags"] };
+                    runs.extend(u32::from_str_radix(flag.as_str().unwrap(), 16).unwrap().to_le_bytes());
+                    *flag = json!("1");
+                }
+            }
+        }
+        let meta = serde_json::to_vec(&doc).unwrap();
+        let mut raw = b"GFR1".to_vec();
+        for n in [meta.len(), runs.len(), 4] { raw.extend((n as u32).to_le_bytes()); }
+        raw.extend(Sha256::digest([]));
+        raw.extend(meta);
+        let start = raw.len();
+        raw.extend(runs);
+        raw.extend([0,1,2,3]);
+        let cached = Gates::read(&raw, vec![], &grid, &mut vec![], &mut vec![], 1).unwrap();
+        assert_eq!(cached.gates[0].open[1].combined.as_ref().unwrap().flags.offsets[0], 2);
+        assert!(Gates::parse(&raw, &[1]).is_err());
+        assert!(Gates::parse(&raw[..raw.len()-1], &[]).is_err());
+        raw[start] = 4;
+        assert!(Gates::parse(&raw, &[]).is_err());
     }
 
     #[test]

@@ -566,7 +566,7 @@ mod tests {
         reader.finish().unwrap();
         let chunk = LandscapeChunk::instance(&mesh, instance.unwrap());
         let mut resident = world.resource_mut::<LastViews>();
-        resident.pages.insert(chunk.pages().next().unwrap(), page);
+        resident.pages.insert(chunk.pages().next().unwrap(), page.into());
         let mesh = chunk.rebuild_with(&resident.pages);
         let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
         world.spawn((Landscape, chunk, Repeated, Mesh3d(handle), MeshMaterial3d(paint.clone()), ViewVisibility::VISIBLE)).id()

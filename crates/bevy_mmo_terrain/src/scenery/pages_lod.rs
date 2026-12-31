@@ -52,8 +52,8 @@ pub struct TerrainLod(Vec<Option<(Page, u32)>>, bool);
 impl TerrainLod {
     pub fn read(mut core: &[u8], compact: bool) -> Result<Self, String> {
         let dir = Directory::read(&mut core)?.ok_or("scenery.bin 缺少 LOD1 目录")?;
-        if !core.starts_with(b"MSP1") {
-            return Err("地形分档缺少 MSP1 主包".into());
+        if !core.starts_with(b"MSP1") && !core.starts_with(b"MSP2") {
+            return Err("地形分档缺少地物主包".into());
         }
         // 调用端据实际网格确定分块大小和数量，避免依赖地图名称。
         let mut entries = Vec::new();
@@ -197,15 +197,15 @@ mod tests {
                 digest: [0; 32],
                 len: raw.len(),
             };
-            let mut pages = Pages::from([(page, raw)]);
+            let mut pages = Pages::from([(page, raw.into())]);
             let src = Some((page, 0));
             let ids = read_levels(src, &pages, n, 9).unwrap();
             assert_eq!(ids[0], [0, 2, 1, 1, 2, 3]);
             assert_eq!(ids[1], [0, 2, 3]);
             assert!(read_levels(src, &pages, n, 6).is_err());
-            *pages.get_mut(&page).unwrap().last_mut().unwrap() = 255;
+            *std::sync::Arc::make_mut(pages.get_mut(&page).unwrap()).last_mut().unwrap() = 255;
             assert!(read_levels(src, &pages, if n == 65536 { 60000 } else { n }, 9).is_err());
-            pages.get_mut(&page).unwrap().pop();
+            std::sync::Arc::make_mut(pages.get_mut(&page).unwrap()).pop();
             assert!(read_levels(src, &pages, n, 9).is_err());
         }
     }
