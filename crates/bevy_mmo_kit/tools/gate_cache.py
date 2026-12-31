@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import struct
 
-from . import map_geometry
+from . import _cache, map_geometry
 
 SIGNATURE = sha256(Path(__file__).read_bytes() + Path(map_geometry.__file__).read_bytes()).digest()
 
@@ -73,7 +73,7 @@ def packed(folder, cache, cells):
     targets = [cache / (key + suffix) for suffix in (".frames", ".geometry")]
     stamp = cache / (key + ".stamp")
     if stamp.exists() and all(t.exists() for t in targets):
-        if stamp.read_bytes() == b"".join(sha256(t.read_bytes()).digest() for t in targets):
+        if stamp.read_bytes() == b"".join(_cache.digest(t) for t in targets):
             return targets
     payload = build(frames, geometry, cells)
     for path, raw in zip(targets + [stamp], (*payload, b"".join(sha256(b).digest() for b in payload)), strict=True):

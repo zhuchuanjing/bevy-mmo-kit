@@ -48,20 +48,17 @@ def bake(source):
 def packed_tracks(source, cache):
     from hashlib import sha256
     from pathlib import Path
-    from .map_geometry import _write
+    from . import _cache
     raw = source.read_bytes()
     digest = sha256(Path(__file__).read_bytes())
     digest.update(raw)
     folder = cache / digest.hexdigest()
     target = folder / source.name
     stamp = folder / "sha256"
-    if target.is_file() and stamp.is_file() and sha256(target.read_bytes()).digest() == stamp.read_bytes():
+    if _cache.valid(target, stamp):
         return target
     try:
         data, _ = bake(raw)
     except ValueError as error:
         raise ValueError(f"{source} {error}") from error
-    folder.mkdir(parents=True, exist_ok=True)
-    _write(target, data)
-    _write(stamp, sha256(data).digest())
-    return target
+    return _cache.store(target, stamp, data)

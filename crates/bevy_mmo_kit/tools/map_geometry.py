@@ -1,10 +1,10 @@
 """运行包高度与支撑面。原件只读，高度字典和机关精确格保留原始位。"""
 from hashlib import sha256
 import math
-import os
 from pathlib import Path
 import struct
-import tempfile
+
+from . import _cache
 
 SUPPORT = b"\xff\xff\xff\xffSRF1"
 HEIGHT = b"\xff\xff\xff\xffHGT2"
@@ -136,12 +136,6 @@ def walls(raw, grid, removed=b""):
     return bytes(out)
 
 
-def _write(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        stream.write(data)
-    os.replace(stream.name, path)
-
-
 def packed_file(source: Path, cache: Path, grid, *, removed=b"") -> Path:
     """按原件内容和网格缓存，复用前核对产物摘要。"""
     raw = source.read_bytes()
@@ -152,7 +146,7 @@ def packed_file(source: Path, cache: Path, grid, *, removed=b"") -> Path:
     folder = cache / key.hexdigest()
     output = folder / source.name
     stamp = folder / "sha256"
-    if output.is_file() and stamp.is_file() and sha256(output.read_bytes()).digest() == stamp.read_bytes():
+    if _cache.valid(output, stamp):
         return output
     try:
         if source.name == "height.bin":
@@ -165,7 +159,4 @@ def packed_file(source: Path, cache: Path, grid, *, removed=b"") -> Path:
             raise ValueError("未知地图数据文件")
     except ValueError as error:
         raise ValueError(f"{source} {error}") from error
-    folder.mkdir(parents=True, exist_ok=True)
-    _write(output, data)
-    _write(stamp, sha256(data).digest())
-    return output
+    return _cache.store(output, stamp, data)

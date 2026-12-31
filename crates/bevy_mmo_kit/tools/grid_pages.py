@@ -62,7 +62,7 @@ def build(raw, dynamic=()):
 def packed_grid(source, cache, dest, dynamic=()):
     """按原件、机关作用范围和编码器版本缓存。目录与各独立页均校验原始摘要。"""
     from pathlib import Path
-    from .map_geometry import _write
+    from . import _cache
 
     raw = source.read_bytes()
     dynamic = sorted(set(dynamic))
@@ -76,30 +76,15 @@ def packed_grid(source, cache, dest, dynamic=()):
         if sha256(data).digest() == stamp.read_bytes():
             _, _, w, h = HEADER.unpack_from(data)
             count = ((2 * w + PAGE - 1) // PAGE) * ((2 * h + PAGE - 1) // PAGE)
-            files = {}
-            for i in range(HEADER.size, HEADER.size + 32 * count, 32):
-                digest = data[i:i + 32]
-                if not any(digest[1:]):
-                    continue
-                name = digest.hex() + ".bin"
-                if name in files:
-                    continue
-                path = dest / name
-                if not path.is_file() or sha256(path.read_bytes()).digest() != digest:
-                    break
-                files[name] = path
-            else:
+            table = data[HEADER.size:HEADER.size + 32 * count]
+            entries = ((key, None) for (key,) in struct.iter_unpack("<32s", table) if any(key[1:]))
+            files = _cache.verified_pages(dest, entries)
+            if files is not None:
                 return index, files
     try:
         data, pages = build(raw, dynamic)
     except ValueError as error:
         raise ValueError(f"{source} 的通行分区无效，{error}") from error
-    base.mkdir(parents=True, exist_ok=True)
-    dest.mkdir(parents=True, exist_ok=True)
-    for name, body in pages.items():
-        path = dest / name
-        if not path.is_file() or path.read_bytes() != body:
-            _write(path, body)
-    _write(index, data)
-    _write(stamp, sha256(data).digest())
-    return index, {name: dest / name for name in pages}
+    files = _cache.store_pages(dest, pages)
+    _cache.store(index, stamp, data)
+    return index, files

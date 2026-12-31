@@ -8,7 +8,7 @@ import subprocess
 import numpy as np
 
 from . import lod_pages
-from .map_geometry import _write
+from . import _cache
 
 
 def bake_actor(model, program, *, binary):
@@ -65,7 +65,7 @@ def packed_actor(source, cache, program):
     folder = cache / digest.hexdigest()
     target = folder / source.name
     stamp = target.with_suffix(target.suffix + ".sha256")
-    if target.is_file() and stamp.is_file() and sha256(target.read_bytes()).digest() == stamp.read_bytes():
+    if _cache.valid(target, stamp):
         return target
     if binary:
         import msgpack
@@ -83,7 +83,4 @@ def packed_actor(source, cache, program):
         return source
     data = (msgpack.packb(model, use_single_float=single, use_bin_type=True)
             if binary else json.dumps(model, ensure_ascii=False, separators=(",", ":")).encode())
-    folder.mkdir(parents=True, exist_ok=True)
-    _write(target, data)
-    _write(stamp, sha256(data).digest())
-    return target
+    return _cache.store(target, stamp, data)

@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import struct
 
-from . import map_geometry as geom
+from . import _cache, map_geometry as geom
 
 WALL_INDEX = b"\xff" * 4 + b"CPX1"
 SUPPORT_INDEX = b"\xff" * 4 + b"CSX1"
@@ -105,24 +105,17 @@ def packed_pages(folder: Path, cache: Path, dest: Path, grid, removed=(b"", b"")
     if wall_path.is_file() and support_path.is_file() and stamp.is_file():
         index = wall_path.read_bytes()
         if sha256(index + support_path.read_bytes()).digest() == stamp.read_bytes():
-            result = {}
-            for _, _, size, digest in ENTRY.iter_unpack(index[HEADER.size:]):
-                name = digest.hex() + ".bin"
-                page = dest / name
-                if not page.is_file() or page.stat().st_size != size or sha256(page.read_bytes()).digest() != digest:
-                    break
-                result[name] = page
-            else:
+            entries = ((digest, size) for _, _, size, digest in ENTRY.iter_unpack(index[HEADER.size:]))
+            result = _cache.verified_pages(dest, entries)
+            if result is not None:
                 return wall_path, support_path, result
     try:
         index, proof, pages = build(*raw, grid, removed)
     except ValueError as error:
         raise ValueError(f"{folder} 的碰撞分区无效，{error}") from error
     base.mkdir(parents=True, exist_ok=True)
-    dest.mkdir(parents=True, exist_ok=True)
-    for name, data in pages.items():
-        geom._write(dest / name, data)
-    geom._write(wall_path, index)
-    geom._write(support_path, proof)
-    geom._write(stamp, sha256(index + proof).digest())
-    return wall_path, support_path, {name: dest / name for name in pages}
+    files = _cache.store_pages(dest, pages)
+    _cache.write(wall_path, index)
+    _cache.write(support_path, proof)
+    _cache.write(stamp, sha256(index + proof).digest())
+    return wall_path, support_path, files
