@@ -4,6 +4,9 @@ use std::collections::VecDeque;
 
 // 位置和跳跃使用同一条延迟播放时间轴。
 const DELAY: f64 = 0.240;
+const MAX_DELAY: f64 = 0.460;
+const BUFFER_MARGIN: f64 = 0.055;
+const CONTINUOUS_GAP: f64 = 0.560;
 const PACE_WINDOW: f64 = 0.420;
 const MAX_CLOCK_OFFSET: f64 = 0.120;
 const CLOCK_CORRECTION: f64 = 0.16;
@@ -18,6 +21,8 @@ struct Sample {
 pub struct PeerMotion {
     samples: VecDeque<Sample>,
     pace: f64,
+    delay: f64,
+    clock: Option<(f64, f64)>,
     jump: Option<(f64, Vec2, Vec2)>,
     pub speed: f32,
 }
@@ -27,6 +32,8 @@ impl PeerMotion {
     pub fn warp(&mut self) {
         self.samples.clear();
         self.pace = 0.;
+        self.delay = 0.;
+        self.clock = None;
         self.jump = None;
         self.speed = 0.;
     }
@@ -35,19 +42,28 @@ impl PeerMotion {
         let offset = self
             .samples
             .back()
-            .filter(|last| now - last.arrived <= DELAY)
+            .filter(|last| now - last.arrived <= self.delay.max(DELAY))
             .map_or(0., |last| last.at - last.arrived);
         self.jump = Some((now + offset, point, velocity));
     }
 
     pub fn take_jump(&mut self, now: f64) -> Option<(Vec2, Vec2)> {
-        if self.jump.is_some_and(|(at, _, _)| now - at >= DELAY) {
+        if self.jump.is_some_and(|(at, _, _)| self.playback(now) >= at) {
             self.jump
                 .take()
                 .map(|(_, point, velocity)| (point, velocity))
         } else {
             None
         }
+    }
+
+    fn playback(&self, now: f64) -> f64 {
+        let target = now - self.delay.max(DELAY);
+        self.clock.map_or(target, |(updated, previous)| {
+            // 网络变化时轻微调整沿路径前进的速度，不能让读指针停住或倒退。
+            let elapsed = (now - updated).max(0.);
+            target.clamp(previous + 0.72 * elapsed, previous + 1.12 * elapsed)
+        })
     }
 
     /// 时间以秒计。每帧传入当前显示位置、最近一次收到的位置和参考移速。
@@ -59,15 +75,34 @@ impl PeerMotion {
         target: Vec2,
         nominal: f32,
     ) -> Vec2 {
-        let playback = now - DELAY;
         let nominal = f64::from(nominal.max(1.));
         let before = self.samples.back().map_or(current, |last| last.point);
+        if let Some(elapsed) = self.samples.back().map(|last| now - last.arrived)
+            && target != before
+            && self.pace > 0.
+        {
+            let distance = f64::from(target.distance(before));
+            // 只有距离与连续步行相符的疏包才增加缓冲。停走后重新起步不沿用旧延迟。
+            self.delay = if elapsed < CONTINUOUS_GAP && distance >= self.pace * elapsed * 0.45 {
+                let reserve = if elapsed > DELAY - 0.02 {
+                    (elapsed + BUFFER_MARGIN).min(MAX_DELAY)
+                } else {
+                    DELAY
+                };
+                reserve.max(DELAY + (self.delay.max(DELAY) - DELAY) * 0.96)
+            } else {
+                DELAY
+            };
+        }
+        let playback = self.playback(now);
+        let previous_playback = self.clock.map_or(playback - f64::from(dt), |(_, previous)| previous);
+        self.clock = Some((now, playback));
         if target != before {
             let distance = f64::from(target.distance(before));
             let at = if let Some(last) = self
                 .samples
                 .back_mut()
-                .filter(|last| now - last.arrived <= 2. * DELAY)
+                .filter(|last| now - last.arrived <= 2. * self.delay.max(DELAY))
             {
                 // 服务端可能把两步合成一个包。先用近期总路程估计步速，再按路程排开位置。
                 // 每次小幅校正到收包时钟，避免慢走、变速或网络延迟变化后持续偏移。
@@ -88,7 +123,7 @@ impl PeerMotion {
                 let offset = ((expected - now) * (1. - CLOCK_CORRECTION))
                     .clamp(-MAX_CLOCK_OFFSET, MAX_CLOCK_OFFSET);
                 // 缓冲耗尽后，从上一帧的位置恢复。迟到的包不补播已经过去的位移。
-                last.at = last.at.max(playback - f64::from(dt));
+                last.at = last.at.max(previous_playback.min(playback - 0.000_001));
                 (now + offset).max(last.at + 0.001)
             } else {
                 self.samples.clear();
@@ -107,7 +142,6 @@ impl PeerMotion {
                 point: target,
             });
         }
-        let previous_playback = playback - f64::from(dt);
         while let Some(next) = self.samples.get(1) {
             let arrived = next.arrived;
             if self.samples.len() == 2
@@ -227,6 +261,32 @@ mod tests {
             }
             assert_eq!(point, Vec2::X * (4. * 1.330));
             assert_eq!(path.speed, 0.);
+        }
+    }
+
+    #[test]
+    fn repeated_late_updates_adapt_without_stopping_or_passing_the_last_point() {
+        for hz in [20, 30, 60] {
+            let mut motion = PeerMotion::default();
+            let mut point = Vec2::ZERO;
+            let mut sample = 0.;
+            let mut due = 0.12;
+            let mut gaps = [0.31, 0.12, 0.34, 0.12].into_iter().cycle();
+            for frame in 1..hz * 8 {
+                let now = f64::from(frame) / f64::from(hz);
+                if now + 1e-9 >= due && due < 6. {
+                    sample = due;
+                    due += gaps.next().unwrap();
+                }
+                let confirmed = Vec2::X * (4. * sample as f32);
+                point = motion.advance(now, 1. / hz as f32, point, confirmed, 4.);
+                assert!(point.x <= confirmed.x, "{hz} Hz {now:.3} 越过确认位置");
+                if (2.5..6.).contains(&now) {
+                    assert!(motion.speed > 0.35, "{hz} Hz {now:.3}：连续移动中断");
+                }
+            }
+            assert_eq!(point, Vec2::X * (4. * sample as f32));
+            assert_eq!(motion.speed, 0.);
         }
     }
 
