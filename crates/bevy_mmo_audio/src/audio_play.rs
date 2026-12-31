@@ -75,7 +75,7 @@ impl Default for Retained {
 }
 
 impl Retained {
-    /// 保活预算。经典版全部音频原件 163M，常驻会白占内存，32M 足够盖住正在用的曲目与音效。
+    /// 保活预算。只保留近期使用的曲目与音效，避免长期占用所有音频原件的空间。
     pub const BUDGET: usize = 32 << 20;
 
     pub fn new(budget: usize) -> Self {

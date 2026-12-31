@@ -1,5 +1,5 @@
 //! 预制体节点的网格发射、形状发射与生命周期曲线。每个实例独立计时，绘制共享贴图。
-use bevy_mmo_core::curve::{Key, PropertyKey, property, sample, validate_property};
+use bevy_mmo_core::curve::{enabled, phase, Key, PropertyKey, property, sample, validate_property};
 use crate::prefab::{PlaybackTime, Surface};
 use crate::prefab_glass::Glass;
 use crate::prefab_glow::Glow;
@@ -319,22 +319,41 @@ impl LegacyEmitter {
         let mut log_scale = 0.;
         for i in 0..steps {
             let t = elapsed - (i as f32 + 0.5) * dt;
-            let t = self.period.map_or(t, |period| t.rem_euclid(period));
+            let t = phase(t, self.period);
             log_scale += multiplier(property(&self.growth, t, 0.)).ln();
         }
         (log_scale * dt).exp()
     }
 }
 
+/// 同时采样发射开关和速率上下界。关闭发射时保留调用方原有的随机数消费顺序。
+pub fn emission_range(
+    t: f32,
+    emitting: bool,
+    switch: &[PropertyKey],
+    low: &[PropertyKey],
+    high: &[PropertyKey],
+    initial: [f32; 2],
+) -> Option<[f32; 2]> {
+    if !enabled(switch, t, emitting) {
+        return None;
+    }
+    let lo = property(low, t, initial[0]).max(0.);
+    Some([lo, property(high, t, initial[1]).max(lo)])
+}
+
+#[test]
+fn emission_bounds_follow_the_switch_and_never_invert() {
+    assert_eq!(emission_range(0., false, &[], &[], &[], [1., 2.]), None);
+    assert_eq!(emission_range(0., true, &[], &[], &[], [3., 2.]), Some([3., 3.]));
+    assert_eq!(emission_range(0., true, &[], &[], &[], [-3., 2.]), Some([0., 2.]));
+}
+
 impl Emitter {
     fn rate_at(&self, elapsed: f32) -> [f32; 2] {
         self.legacy.as_ref().map_or(self.rate, |old| {
-            let time = old.period.map_or(elapsed, |period| elapsed.rem_euclid(period));
-            if property(&old.emission, time, if old.emitting.unwrap_or(true) { 1. } else { 0. }) < 0.5 {
-                return [0.; 2];
-            }
-            let low = property(&old.min_rate, time, self.rate[0]).max(0.);
-            [low, property(&old.max_rate, time, self.rate[1]).max(low)]
+            emission_range(phase(elapsed, old.period), old.emitting.unwrap_or(true),
+                           &old.emission, &old.min_rate, &old.max_rate, self.rate).unwrap_or([0.; 2])
         })
     }
 
@@ -342,7 +361,7 @@ impl Emitter {
         // 只在出生时取初始粒径，避免旧粒子随发射器一起缩放。
         let size = self.legacy.as_ref().map_or(self.size, |old| {
             let t = (elapsed - age).max(0.);
-            let t = old.period.map_or(t, |period| t.rem_euclid(period));
+            let t = phase(t, old.period);
             let lo = property(&old.min_size, t, self.size[0]).max(0.);
             [lo, property(&old.max_size, t, self.size[1]).max(lo)]
         });
@@ -547,8 +566,8 @@ pub fn animate<C: Component>(
         let inv = frame.inverse();
         let now = global.translation();
         if particles.is_empty() || src.legacy.as_ref().is_some_and(|old| {
-            let time = old.period.map_or(elapsed, |period| elapsed.rem_euclid(period));
-            property(&old.visibility, time, if old.enabled { 1. } else { 0. }) < 0.5
+            let time = phase(elapsed, old.period);
+            !enabled(&old.visibility, time, old.enabled)
         }) {
             visibility.set_if_neq(Visibility::Hidden);
             continue;

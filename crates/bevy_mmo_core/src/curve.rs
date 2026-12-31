@@ -67,3 +67,25 @@ pub fn validate_property(keys: &[PropertyKey]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 轨道使用自身的循环周期。没有周期时保留原时刻，由曲线控制两端。
+#[inline]
+pub fn phase(time: f32, period: Option<f32>) -> f32 {
+    period.map_or(time, |duration| time.rem_euclid(duration))
+}
+
+/// 对可见性和发射开关使用同一取样阈值。没有曲线时沿用原始开关。
+#[inline]
+pub fn enabled(keys: &[PropertyKey], time: f32, initial: bool) -> bool {
+    property(keys, time, if initial { 1. } else { 0. }) >= 0.5
+}
+
+#[test]
+fn cyclic_switches_follow_their_own_clock() {
+    assert_eq!(phase(-0.25, Some(1.)), 0.75);
+    assert_eq!(phase(2., Some(1.)), 0.);
+    assert_eq!(phase(2., None), 2.);
+    assert!(enabled(&[], 1., true));
+    assert!(!enabled(&[], 1., false));
+    assert!(enabled(&[PropertyKey(0., 0.5, None, None)], 1., false));
+}

@@ -198,7 +198,7 @@ fn fragment(mesh:VertexOutput)->@location(0) vec4<f32>{
     }
 }
 @if(!VERTEX_UVS_B) {
-    // 经典版 CharactorSpecularCutout 使用红通道控制高光强度。
+    // 高光裁切材质 使用红通道控制高光强度。
 
     let ndh=saturate(dot(N,normalize(V+sun)));
     if params.z<0. {

@@ -1,6 +1,6 @@
 // 与 Bevy 共用深度裁剪、抖动、步数、级联阴影和曝光。
 @if(!DENSITY_TEXTURE && !ATMOSPHERE)
-fn jhsg_homogeneous_fog(
+fn mmo_homogeneous_fog(
     pixel: vec2<f32>,
     start_view: vec3<f32>,
     direction_view: vec3<f32>,

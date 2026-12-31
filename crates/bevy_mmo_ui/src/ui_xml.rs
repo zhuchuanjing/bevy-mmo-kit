@@ -192,13 +192,13 @@ mod tests {
             faces: HashMap::new(),
             animations: HashMap::new(),
             blends: HashMap::new(),
-            atlas_root: "village/ui/xml",
+            atlas_root: "fixture/ui/xml",
         light: Color::WHITE,
         };
         assert_eq!(archive.widget("CharProperty", "bound"), Some(([1., 2., 3., 4.], "slot")));
         assert_eq!(archive.widget("CharProperty", "missing"), None);
         assert_eq!(archive.widget("missing", "bound"), None);
-        assert_eq!(archive.atlas_path("main.png"), "village/ui/xml/main.png");
+        assert_eq!(archive.atlas_path("main.png"), "fixture/ui/xml/main.png");
         let window = &archive.pages[0].windows[0];
         assert!(!window.flag("face"));
         assert_eq!(window.number("face", 3.), 3.);
@@ -222,13 +222,13 @@ mod tests {
         let mut faces = HashMap::new();
         faces.insert("sliced".to_string(), face("DM_CORNERSRC", Vec2::splat(2.)));
         faces.insert("plain".to_string(), face("DM_NORMAL", Vec2::splat(2.)));
-        let archive = Archive { pages: Vec::new(), faces, animations: HashMap::new(), blends: HashMap::new(), atlas_root: "village/ui/xml", light: Color::WHITE };
+        let archive = Archive { pages: Vec::new(), faces, animations: HashMap::new(), blends: HashMap::new(), atlas_root: "fixture/ui/xml", light: Color::WHITE };
         let mut loaded = String::new();
         let node = archive.image_with("sliced", Color::WHITE, |path| {
             loaded = path.to_owned();
             Handle::default()
         });
-        assert_eq!(loaded, "village/ui/xml/main.png");
+        assert_eq!(loaded, "fixture/ui/xml/main.png");
         let node = node.expect("缺少切片");
         assert!(matches!(node.image_mode, NodeImageMode::Sliced(_)));
         assert_eq!(node.rect, Some(Rect::from_corners(Vec2::new(10., 20.), Vec2::new(18., 24.))));

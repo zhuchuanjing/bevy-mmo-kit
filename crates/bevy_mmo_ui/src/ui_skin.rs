@@ -199,7 +199,7 @@ mod tests {
     }
 
     fn archive(faces: HashMap<String, Face>, blends: HashMap<String, Vec<Blend>>, animations: HashMap<String, Animation>) -> Archive {
-        Archive { pages: Vec::new(), faces, animations, blends, atlas_root: "village/ui/xml", light: Color::srgb(1., 0.97, 0.87) }
+        Archive { pages: Vec::new(), faces, animations, blends, atlas_root: "fixture/ui/xml", light: Color::srgb(1., 0.97, 0.87) }
     }
 
     #[test]

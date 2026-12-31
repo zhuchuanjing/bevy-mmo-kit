@@ -127,7 +127,7 @@ impl Material for Water {
     }
 }
 
-// 卧龙村有六处水面。靠近村口的一段水渠带有坡度，不能只取 Y 坐标。
+// 水面可能包含带坡度的水渠，不能只取 Y 坐标。
 #[derive(Component)]
 pub struct Mirror {
     surface: Entity,
@@ -546,7 +546,7 @@ mod tests {
     // 原地图高度表的网格边长。
     const SIDE: usize = 513;
 
-    fn classic(heights: &[f32]) -> HeightField<'_> {
+    fn square_field(heights: &[f32]) -> HeightField<'_> {
         HeightField { heights, grid: [SIDE; 2], min: Vec2::ZERO, step: Vec2::splat(900. / 512.) }
     }
 
@@ -577,14 +577,14 @@ mod tests {
         let eye = Vec3::new(12., 4., -20.);
         let water = [Vec3::new(55., 0., -20.), Vec3::new(55., 0., -32.), Vec3::new(60., 0., -20.)];
         let mut heights = vec![0.; SIDE * SIDE];
-        assert!(!terrain_blocks(eye, water, 0., &classic(&heights), false));
+        assert!(!terrain_blocks(eye, water, 0., &square_field(&heights), false));
         heights[16 * SIDE..21 * SIDE].fill(3.);
-        assert!(terrain_blocks(eye, water, 0., &classic(&heights), false));
-        assert!(!terrain_blocks(eye, water, 3., &classic(&heights), false));
+        assert!(terrain_blocks(eye, water, 0., &square_field(&heights), false));
+        assert!(!terrain_blocks(eye, water, 3., &square_field(&heights), false));
         for x in 16..21 {
             heights[x * SIDE + 11..x * SIDE + 13].fill(0.);
         }
-        assert!(!terrain_blocks(eye, water, 0., &classic(&heights), false));
+        assert!(!terrain_blocks(eye, water, 0., &square_field(&heights), false));
     }
 
     #[test]

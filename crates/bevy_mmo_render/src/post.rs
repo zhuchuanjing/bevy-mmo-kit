@@ -39,7 +39,7 @@ impl Plugin for PostPlugin {
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render.add_systems(bevy::render::ExtractSchedule, keep_window_until_render_returns);
         }
-        // 卧龙村的光源数量少，Metal 为每个主视图和反射视图单独建表的成本较高。
+        // 场景光源数量较少时，Metal 为每个主视图和反射视图单独建表的成本较高。
         // 沿用同一份灯光、分区参数与阴影，在 CPU 上分配光源索引。
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         app.add_systems(PreStartup, |settings: Option<ResMut<bevy::light::cluster::GlobalClusterSettings>>| {
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn lighting_maps_original_values_to_bloom_and_grading() {
-        // 卧龙村 post.json 的原值，另有 BlueShiftOffset 和 BrightAdd 两个本模块不用的字段。
+        // 测试使用的后处理参数，另有 BlueShiftOffset 和 BrightAdd 两个本模块不用的字段。
         let lighting: Lighting = serde_json::from_str(
             r#"{"Expose":5.25,"MiddleGrey":0.235,"MinLum":0.2599999,"MaxLum":1.0,"BrightOffset":0.4700005,"LightIsolation":5.645,"BlueShift":0.5200005,"BlueShiftOffset":0.2549999,"Threshold":0.5999996,"BrightAdd":5.0}"#,
         )

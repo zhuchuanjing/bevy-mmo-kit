@@ -119,13 +119,13 @@ impl Benchmark {
             _ => panic!("无效测量模式"),
         };
         let seconds = std::env::var("BEVY_MMO_BENCHMARK_SECONDS").map_or(5, |value| {
-            value.parse::<u32>().expect("JHSG_BENCHMARK_SECONDS 应为整数秒")
+            value.parse::<u32>().expect("BEVY_MMO_BENCHMARK_SECONDS 应为整数秒")
         });
-        assert!((1..=180).contains(&seconds), "JHSG_BENCHMARK_SECONDS 超出 1 至 180 秒");
+        assert!((1..=180).contains(&seconds), "BEVY_MMO_BENCHMARK_SECONDS 超出 1 至 180 秒");
         let warmup = std::env::var("BEVY_MMO_BENCHMARK_WARMUP_SECONDS").map_or(4, |value| {
-            value.parse::<u32>().expect("JHSG_BENCHMARK_WARMUP_SECONDS 应为整数秒")
+            value.parse::<u32>().expect("BEVY_MMO_BENCHMARK_WARMUP_SECONDS 应为整数秒")
         });
-        assert!((4..=60).contains(&warmup), "JHSG_BENCHMARK_WARMUP_SECONDS 超出 4 至 60 秒");
+        assert!((4..=60).contains(&warmup), "BEVY_MMO_BENCHMARK_WARMUP_SECONDS 超出 4 至 60 秒");
         Some(Self {
             scene, mode, size, fixed_quality: std::env::var("BEVY_MMO_BENCHMARK_FIXED_QUALITY").as_deref() == Ok("1"),
             times: Vec::with_capacity(2400), ready: 0, elapsed_ms: 0.,

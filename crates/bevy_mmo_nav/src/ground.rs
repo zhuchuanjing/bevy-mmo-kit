@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use std::{collections::VecDeque, io, sync::Mutex};
 
 /// 目标格不可达时的落点修正：在整米格上给出可达落点，格边长按 `[x, z]` 给出，
-/// 返回空按不可达处理。经典版接的是原版 AStar，引擎不链接任何游戏的搜索实现。
+/// 返回空按不可达处理。具体寻路算法由接入方提供。
 pub type Exact = fn(&[u8], [usize; 2], Vec2, Vec2) -> Option<Vec2>;
 
 /// 一张地图的全部地面数据。
@@ -35,7 +35,7 @@ pub struct Parts {
     pub exact: Option<Exact>,
     /// 悬空地图：没有模型支撑面的位置不能站人。
     pub suspended: bool,
-    /// 站立高度不低于地表。经典版取模型支撑面与地表的较大者，萌战神只取模型支撑面。
+    /// 站立高度不低于地表。启用时取模型支撑面与地表的较大者，关闭时只取模型支撑面。
     pub terrain_floor: bool,
 }
 

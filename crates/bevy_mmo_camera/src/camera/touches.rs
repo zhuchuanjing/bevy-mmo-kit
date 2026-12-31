@@ -303,7 +303,7 @@ mod tests {
             down(&mut g, scale);
             let mut cam = Orbit::default();
             let start = cam;
-            let t = super::super::tests::classic(200.);
+            let t = super::super::tests::keyboard_tuning(200.);
             for (x, expected) in [(300., 2.8), (200., 5.6), (100., 15.), (2000., 1.2)] {
                 g.begin_frame();
                 g.track(&input(3, Moved, x * scale), 1., false);

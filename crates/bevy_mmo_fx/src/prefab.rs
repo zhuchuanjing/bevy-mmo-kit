@@ -7,7 +7,7 @@ use bevy::{
     prelude::*,
 };
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub struct PlaybackTime {
     started: Option<Instant>,
@@ -230,5 +230,43 @@ impl Prefab {
 
     pub fn animated(&self) -> impl Iterator<Item = usize> + '_ {
         self.nodes.iter().enumerate().filter_map(|(i, n)| n.track.is_some().then_some(i))
+    }
+}
+
+/// 可独立挂在任意预制体部件上。恒定显隐只在装配时写入，不加入每帧查询。
+#[derive(Component)]
+pub struct VisibilityTrack {
+    keys: Arc<[PropertyKey]>,
+    initial: bool,
+    period: Option<f32>,
+    elapsed: f32,
+}
+
+impl VisibilityTrack {
+    pub fn attach(commands: &mut Commands, entity: Entity, keys: Arc<[PropertyKey]>, initial: bool, period: Option<f32>) {
+        let track = Self { keys, initial, period, elapsed: 0. };
+        let state = track.state();
+        let mut part = commands.entity(entity);
+        if track.keys.is_empty() {
+            part.insert(state);
+        } else {
+            part.insert((state, track));
+        }
+    }
+
+    fn state(&self) -> Visibility {
+        use bevy_mmo_core::curve::{enabled, phase};
+        if enabled(&self.keys, phase(self.elapsed, self.period), self.initial) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    }
+}
+
+pub fn animate_visibility(time: Res<Time>, mut parts: Query<(&mut VisibilityTrack, &mut Visibility)>) {
+    for (mut track, mut visible) in &mut parts {
+        track.elapsed += time.delta_secs();
+        visible.set_if_neq(track.state());
     }
 }

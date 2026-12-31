@@ -145,7 +145,7 @@ impl<'a> Grid<'a> {
         self.edge(i, x) && self.edge(i, z) && self.edge(x, j) && self.edge(z, j)
     }
 
-    // 经典版点击落点修正只考虑从角色实际位置可到达的区域。对角移动也要求两条正交边可通。
+    // 点击落点修正只考虑从角色实际位置可到达的区域。对角移动也要求两条正交边可通。
     pub fn reachable(&self, a: Point) -> Vec<bool> {
         let mut seen = vec![false; self.len()];
         let Some(start) = self.index(a).filter(|&i| self.open(i)) else { return seen };
@@ -229,7 +229,7 @@ impl<'a> Grid<'a> {
         true
     }
 
-    // 萌战神 r5494 Map.InitRaysMask / GetNPCMovePos。仅用于 NPC 巡逻、逃跑，
+    // 基于射线掩码的选点。仅用于 NPC 巡逻、逃跑，
     // 方向由半米格的整数差决定，不能把格内小数带进原版采样。
     pub(super) fn npc_ray(&self, a: Point, mut b: Point) -> Option<(Point, bool)> {
         let start = self.index(a)?;
@@ -394,7 +394,7 @@ mod tests {
     }
     #[test]
     fn merchant_return_keeps_the_turn_before_a_rounded_corner() {
-        // 萌战神地图 7 原坐标。整段从角的西侧经过，五米分包后第二段经过东侧墙格。
+        // 斜向穿过墙角的回归样例。整段从角的西侧经过，五米分包后第二段经过东侧墙格。
         let stride = 466;
         let mut mask = vec![255; 198 * stride];
         mask[189 * stride + 465] = 0;

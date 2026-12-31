@@ -13,7 +13,7 @@ pub fn optimize_shader(app: &App, measure_intervals: bool) {
         Ok(source) if source.matches(marker).count() == 1 => {
             let fast_path = "
     @if(!DENSITY_TEXTURE && !ATMOSPHERE) {
-        let homogeneous = jhsg_homogeneous_fog(position.xy, start_pos_view, Rd_view, Ro_world, Rd_world, step_size_world);
+        let homogeneous = mmo_homogeneous_fog(position.xy, start_pos_view, Rd_view, Ro_world, Rd_world, step_size_world);
         if homogeneous.a >= 0.0 {
             return homogeneous;
         }

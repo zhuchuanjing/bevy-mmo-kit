@@ -10,6 +10,9 @@ const CONTINUOUS_GAP: f64 = 0.560;
 const PACE_WINDOW: f64 = 0.420;
 const MAX_CLOCK_OFFSET: f64 = 0.120;
 const CLOCK_CORRECTION: f64 = 0.16;
+// 只分摊最后一小段已确认的距离，不沿速度外推。
+const TAIL_LEAD: f64 = 0.095;
+const TAIL_RESERVE: f64 = 0.160;
 
 struct Sample {
     arrived: f64,
@@ -20,6 +23,8 @@ struct Sample {
 #[derive(Default)]
 pub struct PeerMotion {
     samples: VecDeque<Sample>,
+    moving: Option<bool>,
+    original_end: Option<f64>,
     pace: f64,
     delay: f64,
     clock: Option<(f64, f64)>,
@@ -31,11 +36,18 @@ impl PeerMotion {
     /// 清空尚未播放的位置和跳跃。调用方同时把根节点移到新坐标。
     pub fn warp(&mut self) {
         self.samples.clear();
+        self.moving = None;
+        self.original_end = None;
         self.pace = 0.;
         self.delay = 0.;
         self.clock = None;
         self.jump = None;
         self.speed = 0.;
+    }
+
+    /// 最新位置的运动提示。停止与上一点同坐标时也要更新。无提示时保持原有播放节奏。
+    pub fn set_moving(&mut self, moving: Option<bool>) {
+        self.moving = moving;
     }
 
     pub fn jump(&mut self, now: f64, point: Vec2, velocity: Vec2) {
@@ -97,6 +109,15 @@ impl PeerMotion {
         let playback = self.playback(now);
         let previous_playback = self.clock.map_or(playback - f64::from(dt), |(_, previous)| previous);
         self.clock = Some((now, playback));
+        let previous_end = self.original_end;
+        if previous_end.is_some() && (target != before || self.moving != Some(true) || self.jump.is_some()) {
+            // 新样本或停步已到。重设末段两端，缩短时长时不能把本帧位置往前跳。
+            self.original_end = None;
+            self.samples[0].point = current;
+            self.samples[0].at = previous_playback;
+            let remaining = f64::from(before.distance(current)) / self.pace.max(1.);
+            self.samples[1].at = previous_playback + remaining.clamp(0.001, TAIL_LEAD);
+        }
         if target != before {
             let distance = f64::from(target.distance(before));
             let at = if let Some(last) = self
@@ -116,7 +137,8 @@ impl PeerMotion {
                 }
                 .clamp(nominal * 0.25, nominal * 1.5);
                 let expected = if has_pace {
-                    last.at + distance / self.pace
+                    // 分摊末段不能把迟到时间累加到下一包，尤其是最后的停步。
+                    previous_end.unwrap_or(last.at) + distance / self.pace
                 } else {
                     now
                 };
@@ -142,6 +164,20 @@ impl PeerMotion {
                 point: target,
             });
         }
+        if self.original_end.is_none() && self.moving == Some(true) && self.pace > 0. && self.samples.len() == 2
+            && self.jump.is_none() && previous_playback >= self.samples[0].at
+        {
+            let last = &self.samples[1];
+            let end = last.at.max(last.arrived);
+            if now - last.arrived > TAIL_RESERVE && playback >= end - TAIL_LEAD
+                && previous_playback < end && current != last.point
+            {
+                self.samples[0].point = current;
+                self.samples[0].at = previous_playback;
+                self.original_end = Some(self.samples[1].at);
+                self.samples[1].at = end + TAIL_RESERVE;
+            }
+        }
         while let Some(next) = self.samples.get(1) {
             let arrived = next.arrived;
             if self.samples.len() == 2
@@ -159,6 +195,7 @@ impl PeerMotion {
                 break;
             }
             self.samples.pop_front();
+            self.original_end = None;
         }
         let point = if let Some(from) = self.samples.front() {
             self.samples.get(1).map_or(from.point, |to| {
@@ -361,5 +398,53 @@ mod tests {
         let point = path.advance(0.49, 1. / 60., last_frame, endpoint, 4.);
         assert!(point.x > last_frame.x && point.x < endpoint.x);
         assert_eq!(path.advance(0.54, 0.05, point, endpoint, 4.), endpoint);
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn run(stop: Option<usize>) -> Vec<f32> {
+        let mut path = PeerMotion::default();
+        let mut point = Vec2::ZERO;
+        let mut xs = vec![];
+        for frame in 0..=130 {
+            let now = frame as f64 / 100.;
+            let target = 0.4 * ((frame / 10).min(6) as f32);
+            if frame == 0 {
+                path.set_moving(Some(true));
+            }
+            if Some(frame) == stop {
+                path.set_moving(Some(false));
+            }
+            let next = path.advance(now, 0.01, point, Vec2::X * target, 4.);
+            assert!(next.x >= point.x && next.x <= target && next.y == 0.);
+            point = next;
+            xs.push(point.x);
+        }
+        xs
+    }
+
+    #[test]
+    fn confirmed_progress_survives_one_gap_but_never_extrapolates() {
+        let x = run(None);
+        assert!(x[96] > x[84]);
+        assert_eq!(x[130], 2.4);
+    }
+
+    #[test]
+    fn same_point_stop_cancels_reserve_even_during_tail() {
+        assert_eq!(run(Some(60))[85], 2.4);
+        assert_eq!(run(Some(81))[91], 2.4);
+    }
+
+    #[test]
+    fn warp_forgets_the_motion_hint() {
+        let mut path = PeerMotion::default();
+        path.set_moving(Some(true));
+        path.warp();
+        assert_eq!(path.moving, None);
+        assert_eq!(path.original_end, None);
     }
 }

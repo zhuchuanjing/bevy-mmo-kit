@@ -84,6 +84,28 @@ impl SharedPose {
         self.key = None;
     }
 
+    /// 同一时刻和骨架共用采样结果。槽位已用于另一姿态时直接逐骨采样，不覆盖仍在复用的结果。
+    /// 每个实例由调用方写入自己的骨骼，可独立应用过渡和挂点约束。
+    pub fn apply(
+        &mut self,
+        clip: &Clip,
+        at: f32,
+        rest: &[Bone],
+        joints: &[Entity],
+        mut write: impl FnMut(usize, Entity, Transform),
+    ) {
+        assert_eq!(joints.len(), rest.len(), "骨骼节点与绑定数量不符");
+        if let Some(pose) = self.sample(clip, at, rest) {
+            for (i, (&entity, &local)) in joints.iter().zip(pose).enumerate() {
+                write(i, entity, local);
+            }
+        } else {
+            for (i, &entity) in joints.iter().enumerate() {
+                write(i, entity, clip.tracks[i].pose(at, &rest[i]));
+            }
+        }
+    }
+
     /// 同一帧内片段和骨架地址须保持稳定，内容不能变更。
     pub fn sample(&mut self, track: &Clip, at: f32, rest: &[Bone]) -> Option<&[Transform]> {
         let key = (
@@ -183,6 +205,14 @@ mod tests {
         assert_eq!(slot.sample(&clip, 0.5, &rest).unwrap().as_ptr(), ptr);
         assert!(slot.sample(&clip, 0.5, &other).is_none());
         assert!(slot.sample(&clip, 0.5_f32.next_up(), &rest).is_none());
+        for (bones, expected) in [(&rest, Vec3::X), (&other, Vec3::Y), (&rest, Vec3::X)] {
+            let mut sampled = 0;
+            slot.apply(&clip, 0.5, bones, &[Entity::PLACEHOLDER], |i, joint, local| {
+                assert_eq!((i, joint, local.translation), (0, Entity::PLACEHOLDER, expected));
+                sampled += 1;
+            });
+            assert_eq!(sampled, 1);
+        }
         slot.begin_frame();
         assert_eq!(
             slot.sample(&clip, 0.5, &other).unwrap()[0].translation,

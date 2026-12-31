@@ -67,7 +67,7 @@ impl Movement {
 mod tests {
     use super::*;
 
-    // 经典版 XYClientCommon.PlayerJump 的重力与跳跃高度。
+    // 测试跳跃所用的重力与高度。
     const JUMP: Jump = Jump { gravity: 9.8, height: 1.5 };
 
     #[test]

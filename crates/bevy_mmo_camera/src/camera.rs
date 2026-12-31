@@ -261,8 +261,8 @@ mod tests {
         assert_eq!(turn_angle(&keys(&[KeyE, ArrowLeft]), false, 0.5), 0.);
     }
 
-    // 经典版的手感：键盘转向，拖动灵敏度按原版镜头速度换算，滚轮每格 30 米每秒。
-    pub(super) fn classic(speed: f32) -> OrbitTuning {
+    // 启用键盘转向，拖动灵敏度按输入速度换算，滚轮每格 30 米每秒。
+    pub(super) fn keyboard_tuning(speed: f32) -> OrbitTuning {
         let drag = 0.005 * (speed + 60.) / 260.;
         OrbitTuning { keyboard: true, yaw: drag, pitch: drag, zoom: 30., zoom_dt_cap: 1. / 30., distance: (1.2, 15.), pitch_range: (-45f32.to_radians(), 80f32.to_radians()) }
     }
@@ -272,29 +272,29 @@ mod tests {
         let start = Orbit { yaw: 1., pitch: 0.2, distance: 8. };
         let mut cam = start;
         // 界面不放行时任何输入都不生效。
-        orbit(&mut cam, OrbitInput { controls: false, panel_open: false, free_camera: true, drag: true, airborne: false, motion: Vec2::new(40., 40.), scroll: Some(MouseScroll { delta: 1., unit: MouseScrollUnit::Line }), dt: 0.1 }, &keys(&[KeyQ]), &classic(60.));
+        orbit(&mut cam, OrbitInput { controls: false, panel_open: false, free_camera: true, drag: true, airborne: false, motion: Vec2::new(40., 40.), scroll: Some(MouseScroll { delta: 1., unit: MouseScrollUnit::Line }), dt: 0.1 }, &keys(&[KeyQ]), &keyboard_tuning(60.));
         assert_eq!(cam, start);
         // 面板打开时只接受键盘转向。
-        orbit(&mut cam, OrbitInput { controls: true, panel_open: true, free_camera: true, drag: true, airborne: false, motion: Vec2::new(40., 40.), scroll: None, dt: 0.1 }, &keys(&[KeyQ]), &classic(60.));
+        orbit(&mut cam, OrbitInput { controls: true, panel_open: true, free_camera: true, drag: true, airborne: false, motion: Vec2::new(40., 40.), scroll: None, dt: 0.1 }, &keys(&[KeyQ]), &keyboard_tuning(60.));
         assert!((cam.yaw - (1. + std::f32::consts::PI * 0.1)).abs() < 1e-6);
         assert_eq!((cam.pitch, cam.distance), (0.2, 8.));
         // 自由拖动与滚轮缩放，按原版速度换算并夹在范围内。
         let mut cam = Orbit { yaw: 0., pitch: 1.5, distance: 14.9 };
         let drag = OrbitInput { controls: true, panel_open: false, free_camera: true, drag: true, airborne: false, motion: Vec2::new(10., 500.), scroll: Some(MouseScroll { delta: -100., unit: MouseScrollUnit::Pixel }), dt: 1. };
-        orbit(&mut cam, drag, &keys(&[]), &classic(260.));
+        orbit(&mut cam, drag, &keys(&[]), &keyboard_tuning(260.));
         assert!((cam.yaw + 10. * 0.005 * 320. / 260.).abs() < 1e-6);
         assert_eq!(cam.pitch, 80f32.to_radians());
         // 一行滚轮按 30 米每秒推进，帧间隔封顶 1/30 秒，所以这一帧拉远 1 米并夹在 15。
         assert_eq!(cam.distance, 15.);
         let mut cam = Orbit { yaw: 0., pitch: 0., distance: 1.5 };
         let drag = OrbitInput { scroll: Some(MouseScroll { delta: 300., unit: MouseScrollUnit::Line }), ..drag };
-        orbit(&mut cam, drag, &keys(&[]), &classic(260.));
+        orbit(&mut cam, drag, &keys(&[]), &keyboard_tuning(260.));
         assert_eq!(cam.distance, 1.2);
     }
 
     #[test]
     fn tuning_without_keyboard_or_pitch_leaves_them_to_the_game() {
-        // 萌战神的手感：只有右键偏航与滚轮距离，俯仰由游戏按距离给出，滚轮不封顶帧间隔。
+        // 只有右键偏航与滚轮距离，俯仰由游戏按距离给出，滚轮不封顶帧间隔。
         let tuning = OrbitTuning { keyboard: false, yaw: 0.5f32.to_radians(), pitch: 0., zoom: 450., zoom_dt_cap: f32::INFINITY, distance: (3., 14.), pitch_range: (0., 0.) };
         let mut cam = Orbit { yaw: 0., pitch: 0.3, distance: 8. };
         let input = OrbitInput { controls: true, panel_open: false, free_camera: true, drag: true, airborne: false, motion: Vec2::new(10., 500.), scroll: Some(MouseScroll { delta: 1., unit: MouseScrollUnit::Line }), dt: 0.01 };

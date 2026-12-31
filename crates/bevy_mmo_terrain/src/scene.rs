@@ -346,7 +346,8 @@ pub fn ground_weather(mats: &mut Assets<TerrainMaterial>, extended: &mut Assets<
         || (weather == Vec4::ZERO && previous != Vec4::ZERO);
     macro_rules! update {
         ($assets:ident $(, $base:ident)?) => {
-            if $assets.iter().any(|(_, m)| changed(m$(.$base)?.weather)) {
+            if $assets.iter().any(|(_, m)| changed(m$(.$base)?.weather)
+                || (weather.y > 0. && m$(.$base)?.snow_mask.as_ref() != Some(mask))) {
                 // 保留全组原有的同步时机，仅跳过数据已相同的材质。
                 let ids: Vec<_> = $assets.iter().filter_map(|(id, m)| {
                     (m$(.$base)?.weather != weather || m$(.$base)?.snow_mask.as_ref() != Some(mask)).then_some(id)
@@ -728,11 +729,116 @@ pub fn bind_weather_roof(
     bind!(foliage, added_foliage);
 }
 
+/// 分层地表由场景指定当前句柄。与整组地表一样，遮罩更换也要更新。
+#[cfg(feature = "ground-weather")]
+pub fn layered_weather(
+    assets: &mut Assets<crate::layers::LayeredTerrain>,
+    handle: &Handle<crate::layers::LayeredTerrain>,
+    weather: Vec4,
+    mask: &Handle<Image>,
+) {
+    if assets.get(handle).is_some_and(|m| m.weather != weather
+        || (weather.y > 0. && m.snow_mask.as_ref() != Some(mask)))
+        && let Some(mut m) = assets.get_mut(handle)
+    {
+        m.weather = weather;
+        m.snow_mask = Some(mask.clone());
+    }
+}
+
+#[cfg(feature = "ground-weather")]
+fn needs_snow(previous: f32, cover: f32, same_mask: bool) -> bool {
+    previous != cover || (cover > 0. && !same_mask)
+}
+
+/// 两种地表共用相同的雪量档位。天气稳定时仅处理后到的地物与草簇。
+#[cfg(feature = "ground-weather")]
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SceneryWeather<'w, 's> {
+    surfaces: ResMut<'w, Assets<Surface>>,
+    foliage: ResMut<'w, Assets<Grass>>,
+    new_surfaces: MessageReader<'w, 's, AssetEvent<Surface>>,
+    new_foliage: MessageReader<'w, 's, AssetEvent<Grass>>,
+    bound: Local<'s, Option<(f32, AssetId<Image>)>>,
+}
+
+#[cfg(feature = "ground-weather")]
+impl SceneryWeather<'_, '_> {
+    pub fn sync(&mut self, weather: Vec4, mask: &Handle<Image>, new_scene: bool) {
+        let cover = (weather.y * 128.).round() / 128.;
+        let key = (cover, mask.id());
+        if self.bound.as_ref() != Some(&key) || new_scene {
+            self.new_surfaces.clear();
+            self.new_foliage.clear();
+            scenery_snow(&mut self.surfaces, &mut self.foliage, cover, mask);
+            *self.bound = Some(key);
+            return;
+        }
+        macro_rules! added {
+            ($events:ident, $assets:ident, $eligible:expr) => {
+                for event in self.$events.read() {
+                    if let AssetEvent::Added { id } = *event
+                        && let Some(m) = self.$assets.get(id)
+                        && ($eligible)(m)
+                        && needs_snow(m.snow.x, cover, m.snow_mask.as_ref() == Some(mask))
+                    {
+                        let mut material = self.$assets.get_mut(id).unwrap();
+                        material.snow.x = cover;
+                        material.snow_mask = Some(mask.clone());
+                    }
+                }
+            };
+        }
+        added!(new_surfaces, surfaces, |m: &Surface| m.snow.w > 0.);
+        added!(new_foliage, foliage, |_: &Grass| true);
+    }
+}
+
+#[cfg(all(test, feature = "ground-weather"))]
+#[test]
+fn snow_rebinds_only_when_visible_or_cover_changed() {
+    assert!(!needs_snow(0., 0., false));
+    assert!(needs_snow(0., 0.5, false));
+    assert!(!needs_snow(0.5, 0.5, true));
+    assert!(needs_snow(0.5, 0.5, false));
+    assert!(needs_snow(0.5, 0., true));
+}
+
+#[cfg(all(test, feature = "ground-weather"))]
+#[test]
+fn late_surfaces_and_crowns_receive_existing_snow_without_touching_characters() {
+    let mut app = App::new();
+    app.init_resource::<Assets<Surface>>()
+        .init_resource::<Assets<Grass>>()
+        .add_message::<AssetEvent<Surface>>()
+        .add_message::<AssetEvent<Grass>>()
+        .add_systems(Update, |mut binding: SceneryWeather| {
+            binding.sync(Vec4::Y * 0.501, &Handle::default(), false);
+        });
+    app.update();
+    let world = app.world_mut();
+    let actor = Surface::actor(default(), None, None, 0., false);
+    let mut wall = Surface::actor(default(), None, None, 0., false);
+    wall.snow.w = 1.;
+    let actor = world.resource_mut::<Assets<Surface>>().add(actor);
+    let wall = world.resource_mut::<Assets<Surface>>().add(wall);
+    let crown = world.resource_mut::<Assets<Grass>>().add(Grass::crown(default(), default(), None, 1., 0.5));
+    for id in [actor.id(), wall.id()] {
+        world.write_message(AssetEvent::Added { id });
+    }
+    world.write_message(AssetEvent::Added { id: crown.id() });
+    app.update();
+    let surfaces = app.world().resource::<Assets<Surface>>();
+    assert_eq!(surfaces.get(&actor).unwrap().snow.x, 0.);
+    assert_eq!(surfaces.get(&wall).unwrap().snow.x, 0.5);
+    assert_eq!(app.world().resource::<Assets<Grass>>().get(&crown).unwrap().snow.x, 0.5);
+}
+
 /// 将同一份积雪量写入地物与植被。透明特效和角色不挂雪。
 #[cfg(feature = "ground-weather")]
 pub fn scenery_snow(surfaces: &mut Assets<Surface>, foliage: &mut Assets<Grass>, cover: f32, mask: &Handle<Image>) {
     let surfaces_to_update: Vec<_> = surfaces.iter()
-        .filter(|(_, material)| material.snow.w > 0. && material.snow.x != cover)
+        .filter(|(_, material)| material.snow.w > 0. && needs_snow(material.snow.x, cover, material.snow_mask.as_ref() == Some(mask)))
         .map(|(id, _)| id).collect();
     for id in surfaces_to_update {
         let mut material = surfaces.get_mut(id).unwrap();
@@ -740,7 +846,7 @@ pub fn scenery_snow(surfaces: &mut Assets<Surface>, foliage: &mut Assets<Grass>,
         material.snow_mask = Some(mask.clone());
     }
     let plants_to_update: Vec<_> = foliage.iter()
-        .filter(|(_, material)| material.snow.x != cover)
+        .filter(|(_, material)| needs_snow(material.snow.x, cover, material.snow_mask.as_ref() == Some(mask)))
         .map(|(id, _)| id).collect();
     for id in plants_to_update {
         let mut material = foliage.get_mut(id).unwrap();

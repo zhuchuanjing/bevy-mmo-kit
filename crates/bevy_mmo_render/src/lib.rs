@@ -1,6 +1,6 @@
 //! Post processing, volumetric fog, SSAO, water reflection and offscreen capture.
 //!
-//! 本 crate 是将魂三国客户端引擎的可公开部分，独立于游戏玩法与美术资源。
+//! 场景资源和玩法规则由接入方提供。
 
 pub mod post;
 pub mod post_fog;
