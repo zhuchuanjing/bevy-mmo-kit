@@ -680,7 +680,7 @@ export function createPage(config) {
             if (retained.has(key)) return loadFile(key, retained.get(key)).then(responseFor);
             // 内存里没有的资源按改写后的键取，对象存储与本机入口都一样。
             // 用原始地址回落会取到另一套贴图：BC 套下按需加载的界面与角色贴图会拿到 ASTC。
-            const object = manifest?.resource_overrides?.[key] ?? key;
+            const object = manifest?.index?.override(key) ?? manifest?.resource_overrides?.[key] ?? key;
             return networkFetch(resourceBase ? resourceBase + "/" + object : assetPrefix + object, {...options, cache: cacheMode(object)});
         }
         return networkFetch(input, options);
@@ -698,7 +698,7 @@ export function createPage(config) {
     const loading = new Map();
     function loadFile(key, size) {
         if (!loading.has(key)) {
-            const object = manifest.resource_overrides?.[key] ?? key;
+            const object = manifest?.index?.override(key) ?? manifest.resource_overrides?.[key] ?? key;
             const url = resourceBase ? resourceBase + "/" + object : "/assets/" + object;
             const promise = download(url, {size, cache: cacheMode(object)}).then(bytes => {
                 const parts = batches?.get(key);
@@ -904,7 +904,13 @@ void main() {
         }
         showPhase("探测图形后端与读取资源清单");
         const probe = detectBackend(storageKey, undefined, graphicsMobile);
-        const readManifest = path => fetchFile(versioned(path)).then(response => response.json());
+        const readManifest = async path => {
+            if (!path.endsWith(".idx")) return (await fetchFile(versioned(path))).json();
+            const [response, reader] = await Promise.all([
+                fetchFile(versioned(path)), import(script("./resource-index.js")),
+            ]);
+            return reader.webManifest(await response.arrayBuffer(), path.endsWith("-low.idx"));
+        };
         const selectedManifest = typeof manifestPath === "function"
             ? probe.then(backend => backend.backend ? readManifest(manifestPath(backend)) : undefined)
             : readManifest(manifestPath);

@@ -383,7 +383,7 @@ export function prepareBatches(manifest, stage, include) {
         const parts = [];
         let length;
         for (const indices of lists) {
-            const entries = indices.map(i => manifest.files[i]);
+            const entries = indices.map(i => manifest.index ? manifest.index.fileAt(i) : manifest.files[i]);
             if (!entries.length || entries.some(entry => !entry || !Number.isSafeInteger(entry[1]) || entry[1] <= 0))
                 throw Error(name + " 分包索引或长度无效");
             if (!include(entries[0][0])) continue;
@@ -398,8 +398,13 @@ export function prepareBatches(manifest, stage, include) {
         }
         if (parts.length) pending.set(name, parts);
     }
-    for (const [tag, entries] of Object.entries(manifest.stages)) {
+    const index = manifest.index;
+    const tags = index ? null : Object.keys(manifest.stages);
+    const count = index ? index.stageCount : tags.length;
+    for (let i = 0; i < count; i++) {
+        const tag = index ? index.stageName(i) : tags[i];
         if (!stage(tag)) continue;
+        const entries = manifest.stages[tag];
         const files = new Map();
         for (const entry of entries) {
             const [key, size] = byKey.get(entry[0]) ?? entry;
