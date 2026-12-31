@@ -5,3 +5,4 @@
 pub mod texture;
 pub mod original_astc;
 pub mod curve;
+pub mod runtime_table;

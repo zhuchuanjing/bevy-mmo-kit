@@ -60,6 +60,8 @@ pub struct SceneFog {
 
 /// 场景包的文件来源。增强成品与原始资源不在同一目录时，由游戏侧决定查哪一份。
 pub trait Files {
+    /// 资源提供方明确声明运行表格式，损坏时不切换读取方式。
+    fn binary_tables(&self) -> bool { false }
     fn read(&self, prefix: &str, file: &str) -> io::Result<Vec<u8>>;
     fn size(&self, prefix: &str, file: &str) -> io::Result<u64>;
     /// 地表颜色贴图实际所在的目录与文件名。
@@ -98,7 +100,13 @@ impl<H: AsRef<[f32]> + From<Vec<f32>>> ScenePack<H> {
 
     /// 复用同一场景的已解码高度，未提供时从场景包读取。核对二维格数和全部样本。
     pub fn load_with_heights(prefix: &str, scene: &str, online: bool, files: &impl Files, shared: Option<([usize; 2], H)>) -> io::Result<Self> {
-        let Manifest { mesh_ground, map } = serde_json::from_slice(&files.read(prefix, "map.json")?).map_err(io::Error::other)?;
+        let raw = files.read(prefix, "map.json")?;
+        let Manifest { mesh_ground, map } = if files.binary_tables() {
+            bevy_mmo_core::runtime_table::decode(&raw)?
+        } else {
+            serde_json::from_slice(&raw).map_err(io::Error::other)?
+        };
+        drop(raw);
         let layout = &map.layout;
         if layout.grid.iter().any(|&n| !(2..=4097).contains(&n))
             || layout.size.iter().any(|&n| !n.is_finite() || n <= 0.)

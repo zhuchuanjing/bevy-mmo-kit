@@ -3,7 +3,6 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 import os
-import sys
 import tempfile
 
 
@@ -24,12 +23,13 @@ def accepts_br(header):
     return 0 < br <= 1 and br >= choices.get("identity", 0.)
 
 
-def prepare(path):
+def prepare(path, *, quality=10):
+    """只在制包时选择压缩级别，程序原件、协商和回读校验保持一致。"""
     import brotli
     raw = path.read_bytes()
     if raw[:8] != b"\0asm\x01\0\0\0":
         raise ValueError(f"{path} 不是 Wasm 1 模块")
-    encoded = brotli.compress(raw, quality=10, lgwin=24)
+    encoded = brotli.compress(raw, quality=quality, lgwin=24)
     if brotli.decompress(encoded) != raw:
         raise ValueError(f"{path} Brotli 回读不一致")
     hashes = (sha256(raw).hexdigest() + " " + sha256(encoded).hexdigest()).encode()
@@ -61,5 +61,10 @@ def representation(path, header):
 
 
 if __name__ == "__main__":
-    for filename in sys.argv[1:]:
-        prepare(Path(filename))
+    import argparse
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--quality", type=int, choices=range(12), default=10)
+    cli.add_argument("files", nargs="+", type=Path)
+    args = cli.parse_args()
+    for filename in args.files:
+        prepare(filename, quality=args.quality)

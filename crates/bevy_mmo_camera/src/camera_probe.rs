@@ -54,6 +54,12 @@ impl CameraGate {
     }
 }
 
+/// 每个机关保留自己的局部三角面，实例状态由调用方筛选。
+#[derive(serde::Deserialize)]
+pub struct GateCameraPack {
+    pub meshes: Vec<(i64, Vec<[Vec3; 3]>)>,
+}
+
 impl Occluders {
     fn cell(p: Vec3) -> IVec2 {
         (p.xz() / 5.).floor().as_ivec2()
@@ -88,9 +94,11 @@ impl Occluders {
 
     /// 读入会动的机关网格。`meshes` 按机关编号列出各自局部坐标下的三角面。
     pub fn read_gate_meshes(&mut self, raw: &[u8]) -> std::io::Result<()> {
-        #[derive(serde::Deserialize)]
-        struct GateCameraPack { meshes: Vec<(i64, Vec<[Vec3; 3]>)> }
-        let pack: GateCameraPack = serde_json::from_slice(raw)?;
+        self.add_gate_meshes(serde_json::from_slice(raw)?)
+    }
+
+    /// 已解码的碰撞网格无需重新序列化。
+    pub fn add_gate_meshes(&mut self, pack: GateCameraPack) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
         for (object, triangles) in pack.meshes {
             if !seen.insert(object) || triangles.is_empty() || !triangles.iter().flatten().all(|v| v.is_finite()) {

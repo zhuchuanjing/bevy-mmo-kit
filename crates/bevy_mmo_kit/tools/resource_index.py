@@ -116,3 +116,25 @@ def encode_index(source, *, low, compressed=None, batches=None):
                          list(bases), _uints(c & 0xffffffff for c in codes), packed, pages], use_bin_type=True)
     flags = int(low) | (2 if packed is not None else 0) | (4 if pages is not None else 0)
     return struct.pack("<4sHHII", b"RIDX", 1, flags, len(body), zlib.crc32(body)) + body
+
+
+def install_tables(manifest, tables):
+    """替换制包中间表。逻辑名和顺序不变，传输地址和各阶段长度同时更新。"""
+    files = dict(manifest["files"])
+    if len(files) != len(manifest["files"]):
+        raise ValueError("文件表有重名")
+    if manifest.get("runtime_tables") or any(key not in files for key in tables):
+        raise ValueError("运行表重复安装或引用了未知文件")
+    for rows in manifest["stages"].values():
+        if any(files.get(k) != n for k, n in rows):
+            raise ValueError("原始阶段长度错误")
+    overrides = manifest.setdefault("resource_overrides", {})
+    for name, (address, size) in tables.items():
+        if not address or not 0 < size <= 0xffffffff:
+            raise ValueError(f"{name} 运行表地址或长度无效")
+        overrides[name] = address
+        files[name] = size
+    manifest["files"] = [[key, size] for key, size in files.items()]
+    manifest["stages"] = {tag: [[key, files[key]] for key, _ in rows]
+                          for tag, rows in manifest["stages"].items()}
+    manifest["runtime_tables"] = 1

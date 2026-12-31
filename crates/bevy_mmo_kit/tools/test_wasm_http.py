@@ -25,7 +25,8 @@ class WasmHttp(unittest.TestCase):
             path.write_bytes(data + b"\0\x03\x02ab")
             with self.assertRaises(ValueError):
                 representation(path, "br")
-            prepare(path)
+            prepare(path, quality=11)
+            self.assertEqual(brotli.decompress(representation(path, "br").read_bytes()), path.read_bytes())
             Path(str(path) + ".br").write_bytes(b"corrupt")
             with self.assertRaises(ValueError):
                 representation(path, "br")

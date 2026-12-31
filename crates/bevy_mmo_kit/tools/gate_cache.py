@@ -81,3 +81,15 @@ def packed(folder, cache, cells):
         tmp.write_bytes(raw)
         tmp.replace(path)
     return targets
+
+
+def runtime_table(raw):
+    """只重编帧元数据，保留 GFR1 的几何摘要、索引与碰撞池。"""
+    from .runtime_table import encode_json
+    if raw[:4] != b"GFR1" or len(raw) < 48:
+        raise ValueError("机关运行缓存缺少 GFR1 头")
+    n, index, pool = struct.unpack_from("<III", raw, 4)
+    if len(raw) != 48 + n + index + pool or index % 4:
+        raise ValueError("机关缓存各段长度错误")
+    meta = encode_json(raw[48:48+n])
+    return b"GFR2" + struct.pack("<I", len(meta)) + raw[8:48] + meta + raw[48+n:]

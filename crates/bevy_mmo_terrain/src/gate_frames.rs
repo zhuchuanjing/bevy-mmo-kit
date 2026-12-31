@@ -313,7 +313,8 @@ impl Gates {
     // GFR1 是可再生成的运行缓存。元数据保留变换、开关及组合帧，通行段离线去重。
     fn parse(raw: &[u8], geometry: &[u8]) -> io::Result<Self> {
         use sha2::{Sha256, Digest};
-        if !raw.starts_with(b"GFR1") {
+        let binary = raw.starts_with(b"GFR2");
+        if !binary && !raw.starts_with(b"GFR1") {
             return Ok(serde_json::from_slice(raw)?);
         }
         let invalid = || io::Error::other("机关帧缓存长度或几何摘要不符");
@@ -324,7 +325,12 @@ impl Gates {
         if pool.len() != size(12) || Sha256::digest(geometry)[..] != head[16..] {
             return Err(invalid());
         }
-        Self::decode(serde_json::from_slice(meta)?, Decoder {
+        let doc = if binary {
+            bevy_mmo_core::runtime_table::decode(meta)?
+        } else {
+            serde_json::from_slice(meta)?
+        };
+        Self::decode(doc, Decoder {
             index: Some(index), pool: pool.to_vec(), seen: HashMap::new(),
         })
     }

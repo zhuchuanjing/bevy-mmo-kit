@@ -89,3 +89,35 @@ def digest_batches(hashes, read, save, *, group, limit=LIMIT):
             save(f"batches/{digest}.bin", checked(digest))
     del manifest["stages"]
     return manifest
+
+
+def rebuild_web_batches(manifest, changed, read, save):
+    """保留未变的内容地址。共享相同原始字节的多组文件在转码后可拆分。"""
+    files = manifest["files"]
+    batches = {}
+    for old, groups in manifest["web_batches"].items():
+        for ids in groups:
+            entries = [files[i] for i in ids]
+            if not any(key in changed for key, _ in entries):
+                batches.setdefault(old, []).append(ids)
+                continue
+            offset = 0
+            for body, parts in chunks(entries, read):
+                if any(start or size != entries[offset + j][1] for j, (_, start, size) in enumerate(parts)):
+                    raise ValueError(f"{old} 网页批次不能包含半个文件")
+                name = "batches/" + hashlib.sha256(body).hexdigest() + ".bin"
+                if name not in batches:
+                    save(name, bytes(body), old)
+                batches.setdefault(name, []).append(ids[offset:offset + len(parts)])
+                offset += len(parts)
+    manifest["web_batches"] = batches
+
+def compress_block(data, quality, budget=None):
+    """只在转码后超过原包预算时追加一次离线压缩，不改变解压算法。"""
+    import brotli
+    block = brotli.compress(data, quality=quality)
+    if budget and len(block) > budget:
+        block = min(block, brotli.compress(data, quality=10), key=len)
+    if brotli.decompress(block) != data:
+        raise ValueError("分包压缩校验失败")
+    return block

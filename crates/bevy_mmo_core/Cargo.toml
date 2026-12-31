@@ -11,6 +11,7 @@ keywords = ["bevy", "game", "mmorpg", "terrain", "animation"]
 categories = ["game-development", "rendering::data-formats"]
 
 [dependencies]
+crc32fast = "1"
 bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset", "bevy_log", "bevy_render", "bevy_core_pipeline", "ktx2", "png", "zstd_rust"] }
 serde = { version = "1", features = ["derive"] }
 wgpu = { version = "30.0.2", default-features = false }
