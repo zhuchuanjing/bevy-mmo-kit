@@ -1033,27 +1033,18 @@ pub struct GrassPatch {
 }
 
 // 每批只保留文件摘要、种子片段和保守包围盒。只有对应页到达后才采样草根与创建顶点。
-fn grass_page(row: &[u8], count: usize, shape: Shape, min: Vec2, size: Vec2,
+fn grass_page(span: grass::data::Span, count: usize, shape: Shape, min: Vec2, size: Vec2,
     heights: std::sync::Arc<[f32]>, grid: [usize; 2]) -> (Geometry, Aabb) {
-    let word = |i| u32::from_le_bytes(row[i..i+4].try_into().unwrap());
-    let page = Page { digest: row[..32].try_into().unwrap(), len: word(32) as usize };
-    let offset = word(36) as usize;
-    let end = count.checked_mul(36).and_then(|n| offset.checked_add(n)).expect("草簇范围越界");
-    assert!(count > 0 && count == word(40) as usize && offset % 36 == 0 && end <= page.len, "草簇分区范围无效");
-    let point = |i| Vec3::new(f32::from_bits(word(i)), f32::from_bits(word(i+4)), f32::from_bits(word(i+8)));
-    let (lo, hi) = (point(44), point(56));
-    assert!(lo.is_finite() && hi.is_finite() && lo.cmple(hi).all(), "草簇分区包围盒无效");
+    let bounds = Aabb::from_min_max(span.lo, span.hi);
     let vertices = count * match shape { Shape::Billboard => 4, Shape::Tuft => 12, Shape::Cross | Shape::CompactTuft => 8 };
-    let build = BuildMesh::Stems(page, Box::new(move |data| {
-        let rows = data[offset..end].chunks_exact(36).map(|row| {
-            std::array::from_fn(|i| f32::from_le_bytes(row[i*4..i*4+4].try_into().unwrap()))
-        });
+    let build = BuildMesh::Stems(span.page, Box::new(move |data| {
+        let rows = span.stems(data);
         let limit = Vec2::new((grid[0]-1) as f32, (grid[1]-1) as f32);
         grass::mesh(rows, min, size, shape, |p| {
             ground_mesh::height(&heights, grid, (Vec2::new(p.x, -p.z)-min) / size * limit)
         })
     }));
-    (Geometry::Deferred { vertices, parts: vec![build] }, Aabb::from_min_max(lo, hi))
+    (Geometry::Deferred { vertices, parts: vec![build] }, bounds)
 }
 
 /// 按清单生成草簇网格，并按贴图与朝向方式复用材质。
@@ -1075,19 +1066,14 @@ pub fn spawn_grass(
     sources: &mut impl Sources,
     elevation: impl Fn(Vec3) -> f32,
 ) {
-    let expected = patches.iter().map(|b| b.count * 36).sum::<usize>();
-    let field = if raw.starts_with(b"\xff\xff\xff\xffGSP1") {
-        assert!(sources.partitioned() && raw.len() == 16 + 68 * patches.len(), "植被分区索引长度无效");
-        assert_eq!(u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize, patches.len(), "植被分区数不符");
-        assert_eq!(u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize, expected, "植被分区总长度不符");
+    let index = grass::data::layout(raw, patches.iter().map(|patch| patch.count)).expect("植被清单与资源不符");
+    let field = index.map(|entries| {
+        assert!(sources.partitioned(), "植被分区需要按页加载");
         let (heights, grid) = sources.grass_heights().expect("植被分区缺少共享高度");
         assert!(grid[0] >= 2 && grid[1] >= 2 && grid[0].checked_mul(grid[1]) == Some(heights.len()), "植被地形网格无效");
-        Some((heights, grid))
-    } else {
-        assert_eq!(raw.len(), expected, "植被数量与清单不符");
-        None
-    };
-    let mut floats = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()));
+        (entries, heights, grid)
+    });
+    let mut cursor = raw;
     let mut palette = HashMap::new();
     let mut merged = StaticBatches::default();
     let range = VisibilityRange { start_margin: 0.0..0.0, end_margin: distance..distance, use_aabb: true };
@@ -1102,8 +1088,9 @@ pub fn spawn_grass(
             }
             foliage.add(material)
         });
-        if let Some((heights, grid)) = &field {
-            let (geometry, bounds) = grass_page(&raw[16+68*index..][..68], patch.count, shape, min, size, heights.clone(), *grid);
+        if let Some((entries, heights, grid)) = &field {
+            let span = grass::data::Span::parse(&entries[index], patch.count).expect("植被分区索引无效");
+            let (geometry, bounds) = grass_page(span, patch.count, shape, min, size, heights.clone(), *grid);
             if patch.billboard {
                 geometry.spawn(commands, meshes, mat.clone(), Some(bounds)).insert((range.clone(), NotShadowCaster));
             } else {
@@ -1111,7 +1098,7 @@ pub fn spawn_grass(
             }
             continue;
         }
-        let stems = (0..patch.count).map(|_| std::array::from_fn(|_| floats.next().unwrap()));
+        let stems = grass::data::take_stems(&mut cursor, patch.count).expect("植被批次超出数据范围");
         let (mesh, rebuild) = if sources.partitioned() {
             let (mesh, build) = grass_part(stems.collect(), min, size, shape, &elevation);
             (mesh, Some(build))
@@ -1361,7 +1348,8 @@ mod tests {
         row.extend([72u32, 36, 1].into_iter().flat_map(u32::to_le_bytes));
         row.extend([0_f32, -1., -8., 8., 8., 0.].into_iter().flat_map(f32::to_le_bytes));
         for shape in [Shape::Billboard, Shape::Cross, Shape::Tuft, Shape::CompactTuft] {
-            let (Geometry::Deferred { parts, .. }, bounds) = grass_page(&row, 1, shape, Vec2::ZERO, size, heights.clone(), [2,2]) else { panic!() };
+            let span = grass::data::Span::parse(row.as_slice().try_into().unwrap(), 1).unwrap();
+            let (Geometry::Deferred { parts, .. }, bounds) = grass_page(span, 1, shape, Vec2::ZERO, size, heights.clone(), [2,2]) else { panic!() };
             let block = LandscapeChunk { bounds, parts, compact_colors: false };
             let pages = Pages::from([(block.pages().next().unwrap(), data.clone().into())]);
             let original = grass::mesh(seeds.into_iter(), Vec2::ZERO, size, shape, |p| {

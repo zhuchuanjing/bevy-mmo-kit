@@ -7,6 +7,7 @@ use bevy::{
     shader::ShaderRef,
 };
 mod binding;
+pub mod data;
 use binding::ContactUniform;
 
 #[derive(Asset, TypePath, Clone, Debug, PartialEq)]
