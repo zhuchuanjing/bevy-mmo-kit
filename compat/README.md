@@ -31,3 +31,9 @@ The WebGL2 queue keeps the selected array buffer separate from the pointers capt
 WebGL2 encodes long command lists in 256-command pages. When the queue returns completed command buffers, each encoder recycles up to 1.5 MiB of empty pages from the latest submission. Smaller passes can release unused pages. The pipeline and its draws also share one reference-counted first-instance uniform location.
 
 Run `cargo test --manifest-path compat/crates/wgpu-hal/Cargo.toml --features gles --lib webgl_replay` for the state tests and check a Wasm consumer with its WebGL2 backend enabled. The patch applies to the unpacked registry package with `git apply`.
+
+## Metal binding replay
+
+The [Metal patch for wgpu-hal 30.0.2](patches/wgpu-hal-30.0.2-metal-bindings.patch) tracks texture views and samplers by absolute Metal slot and shader stage. It skips a setter only while the same Metal object remains in that slot on that encoder. Overlapping layouts replace the tracked object. Every render or compute pass starts with empty slots. Discarding an encoding also clears them. The patch keeps all resource declarations, dynamic buffer updates, draws and debug validation.
+
+Run `cargo test --manifest-path compat/crates/wgpu-hal/Cargo.toml --features metal --lib metal_bindings` on macOS. The Metal and WebGL2 patches apply independently.

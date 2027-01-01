@@ -39,11 +39,57 @@ impl Default for super::CommandState {
             raw_primitive_type: MTLPrimitiveType::Point,
             index: None,
             stage_infos: Default::default(),
+            bound: Default::default(),
             storage_buffer_length_map: Default::default(),
             vertex_buffer_size_map: Default::default(),
             immediates: Vec::new(),
             pending_timer_queries: Vec::new(),
         }
+    }
+}
+
+// Metal binds views and samplers by absolute slot, independently per stage.
+// Bind groups keep their resources valid throughout encoding. These identities
+// are only compared, never dereferenced, and never reused across encoders.
+#[derive(Default)]
+pub(super) struct BoundResources {
+    textures: Vec<Option<NonNull<ProtocolObject<dyn MTLTexture>>>>,
+    samplers: Vec<Option<NonNull<ProtocolObject<dyn MTLSamplerState>>>>,
+}
+
+impl BoundResources {
+    fn clear(&mut self) {
+        self.textures.clear();
+        self.samplers.clear();
+    }
+}
+
+fn changed<T>(slots: &mut Vec<Option<NonNull<T>>>, index: usize, value: NonNull<T>) -> bool {
+    if slots.len() <= index {
+        slots.resize(index + 1, None);
+    }
+    slots[index].replace(value) != Some(value)
+}
+
+impl super::MultiStageData<BoundResources> {
+    fn stage_mut(&mut self, stage: naga::ShaderStage) -> &mut BoundResources {
+        use naga::ShaderStage as S;
+        match stage {
+            S::Vertex => &mut self.vs,
+            S::Fragment => &mut self.fs,
+            S::Task => &mut self.ts,
+            S::Mesh => &mut self.ms,
+            S::Compute => &mut self.cs,
+            S::RayGeneration | S::AnyHit | S::ClosestHit | S::Miss => unimplemented!(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.vs.clear();
+        self.fs.clear();
+        self.ts.clear();
+        self.ms.clear();
+        self.cs.clear();
     }
 }
 
@@ -396,6 +442,7 @@ impl super::CommandEncoder {
                 encoder.set_bytes(bytes_ptr, length, index);
             }
         }
+        let bound = self.state.bound.stage_mut(encoder.stage());
         let samplers = match encoder.stage() {
             S::Vertex => group.counters.vs.samplers,
             S::Fragment => group.counters.fs.samplers,
@@ -407,8 +454,9 @@ impl super::CommandEncoder {
         for index in 0..samplers {
             let res = group.samplers[(index_base.samplers + index) as usize];
             let index = (resource_indices.samplers + index) as usize;
-            let state = Some(unsafe { res.as_ref() });
-            encoder.set_sampler_state(state, index);
+            if changed(&mut bound.samplers, index, res) {
+                encoder.set_sampler_state(Some(unsafe { res.as_ref() }), index);
+            }
         }
 
         let textures = match encoder.stage() {
@@ -422,14 +470,16 @@ impl super::CommandEncoder {
         for index in 0..textures {
             let res = group.textures[(index_base.textures + index) as usize];
             let index = (resource_indices.textures + index) as usize;
-            let texture = Some(unsafe { res.as_ref() });
-            encoder.set_texture(texture, index);
+            if changed(&mut bound.textures, index, res) {
+                encoder.set_texture(Some(unsafe { res.as_ref() }), index);
+            }
         }
     }
 }
 
 impl super::CommandState {
     fn reset(&mut self) {
+        self.bound.clear();
         self.storage_buffer_length_map.clear();
         self.vertex_buffer_size_map.clear();
         self.stage_infos.vs.clear();
@@ -531,6 +581,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     }
 
     unsafe fn discard_encoding(&mut self) {
+        self.state.bound.clear();
         self.leave_blit();
         self.leave_acceleration_structure_builder();
         // when discarding, we don't have a guarantee that
@@ -1974,6 +2025,40 @@ impl Drop for super::CommandBuffer {
                 .command_buffer_created_not_submitted
                 .fetch_sub(1, atomic::Ordering::AcqRel);
             debug_assert!(previous > 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod metal_bindings {
+    use super::*;
+
+    #[test]
+    fn sparse_slots_and_replacements() {
+        let mut slots = Vec::new();
+        let values = [1u8, 2];
+        let a = NonNull::from(&values[0]);
+        let b = NonNull::from(&values[1]);
+        assert!(changed(&mut slots, 9, a));
+        assert!(changed(&mut slots, 0, a));
+        assert!(!changed(&mut slots, 9, a));
+        assert!(changed(&mut slots, 9, b));
+        assert!(changed(&mut slots, 9, a));
+    }
+
+    #[test]
+    fn stage_kind_and_pass_are_independent() {
+        use naga::ShaderStage::*;
+        let mut state = super::super::CommandState::default();
+        for _ in 0..2 {
+            for stage in [Vertex, Fragment, Task, Mesh, Compute] {
+                let bound = state.bound.stage_mut(stage);
+                assert!(changed(&mut bound.textures, 2, NonNull::dangling()));
+                assert!(changed(&mut bound.samplers, 2, NonNull::dangling()));
+                assert!(!changed(&mut bound.textures, 2, NonNull::dangling()));
+                assert!(!changed(&mut bound.samplers, 2, NonNull::dangling()));
+            }
+            state.reset();
         }
     }
 }
