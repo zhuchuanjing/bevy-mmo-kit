@@ -66,11 +66,21 @@ async function testStartup(browser) {
                         </script>`,
                 });
             }
-            if (["/page.js", "/transport.js", "/audio.js", "/audio-mixer.js"].includes(url.pathname)) {
+            if (url.pathname === "/manifest.idx") {
+                const body = require("node:child_process").execFileSync("python3", ["-c",
+                    "from resource_index import encode_index; import sys; sys.stdout.buffer.write(encode_index(dict(files=[],stages={}),low=False))"],
+                    {cwd: __dirname + "/../tools"});
+                return route.fulfill({contentType: "application/octet-stream", body});
+            }
+            if (["/resource-index.js", "/page.js", "/transport.js", "/audio.js", "/audio-mixer.js"].includes(url.pathname)) {
                 return route.fulfill({contentType: "text/javascript", body: readFileSync(__dirname + url.pathname)});
+            }
+            if (url.pathname === "/real-backend.js") {
+                return route.fulfill({contentType: "text/javascript", body: readFileSync(__dirname + "/backend.js")});
             }
             if (url.pathname === "/backend.js") {
                 return route.fulfill({contentType: "text/javascript", body: `
+                    export * from "/real-backend.js";
                     export async function detectBackend() { return {reason: "测试未启用图形后端"}; }
                     export async function diagnose() { return []; }
                     export const compileModule = () => {}, forcedBackend = () => {},

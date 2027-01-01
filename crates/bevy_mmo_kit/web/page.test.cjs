@@ -3,7 +3,7 @@ const {chromium} = require("playwright");
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
 
-for (const binary of [false, true]) test((binary ? "二进制" : "JSON") + " 清单分包到达即解包，阶段下载与按需读取共享请求", async t => {
+for (const low of [false, true]) test((low ? "低档" : "高档") + "二进制清单分包到达即解包，阶段下载与按需读取共享请求", async t => {
     const browser = await chromium.launch({channel:"chrome", headless:true});
     t.after(() => browser.close());
     const page = await browser.newPage();
@@ -13,13 +13,12 @@ for (const binary of [false, true]) test((binary ? "二进制" : "JSON") + " 清
             '<main><canvas id="game"></canvas></main><section><canvas id="cover"></canvas></section><div id="stage"><p></p><progress></progress></div>'});
         if (path.endsWith(".js")) return route.fulfill({contentType:"text/javascript",path:__dirname+"/"+path});
         if (path.endsWith(".wasm")) return route.fulfill({contentType:"application/wasm",body:Buffer.from([0,97,115,109,1,0,0,0])});
-        if (path === (binary ? "manifest.idx" : "manifest.json")) {
+        if (path === (low ? "manifest-low.idx" : "manifest.idx")) {
             const files = [["a",1],["b",2],["bc/ui.ktx2",2],["astc/ui.ktx2",2],["cover",120]];
             const json = {cover:"cover", files, web_batches:{packed:[[0,1]]},
                 stages:{cover:[["cover",120]], login:files.slice(0,2), ui:files.slice(2,4)}};
-            if (!binary) return route.fulfill({json});
             const body = require("node:child_process").execFileSync("python3", ["-c",
-                "from resource_index import encode_index; import sys,json; sys.stdout.buffer.write(encode_index(json.load(sys.stdin),low=False))"],
+                "from resource_index import encode_index; import sys,json; sys.stdout.buffer.write(encode_index(json.load(sys.stdin),low=sys.argv[1]=='true'))", String(low)],
                 {cwd:__dirname+"/../tools", input:JSON.stringify(json)});
             return route.fulfill({contentType:"application/octet-stream", body});
         }
@@ -37,7 +36,7 @@ for (const binary of [false, true]) test((binary ? "二进制" : "JSON") + " 清
         return route.abort();
     });
     await page.goto("https://loader.test/?backend=webgl2");
-    const result = await page.evaluate(async binary => {
+    const result = await page.evaluate(async low => {
         const {createPage} = await import("/page.js");
         const network = window.fetch, requests = [];
         window.fetch = (url,opts) => {
@@ -49,7 +48,7 @@ for (const binary of [false, true]) test((binary ? "二进制" : "JSON") + " 清
             return name === "WEBGL_compressed_texture_astc" ? null : original.call(this,name);
         };
         const game = createPage({
-            manifestPath:binary ? "/manifest.idx" : "/manifest.json",
+            manifestPath:low ? "/manifest-low.idx" : "/manifest.idx",
             wasmBase:"demo", graphicsMobile:false, useFirstVertex:true,
             textureDirs:{bc:"bc/",astc:"astc/"}, batchStage:tag=>tag==="login",
             immutableAsset:key=>key==="packed", retainAsset:key=>key.endsWith("ui.ktx2"),
@@ -65,6 +64,6 @@ for (const binary of [false, true]) test((binary ? "二进制" : "JSON") + " 清
                 [...new Uint8Array(bytes)]];
         });
         return result || document.querySelector("#stage p").textContent;
-    }, binary);
+    }, low);
     assert.deepEqual(result,[[["/assets/cover","no-cache"],["/assets/packed","force-cache"],["/assets/bc/ui.ktx2","no-cache"]],[2,3],true,[4,5]]);
 });
