@@ -17,6 +17,56 @@ impl Plugin for AdaptivePlugin {
             .add_systems(PostUpdate, shadows);
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(PreStartup, initial_level);
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        app.add_systems(PreStartup, background_pacing)
+            .add_systems(Last, window_stats.run_if(resource_exists::<bevy::winit::WinitSettings>));
+    }
+}
+
+// 只调整桌面游戏的默认失焦节奏。焦点事件由窗口循环立即处理，网络和模拟继续推进。
+// 保留基准的连续模式、宿主自定节奏和无窗口离屏运行。
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn background_pacing(settings: Option<ResMut<bevy::winit::WinitSettings>>) {
+    use bevy::winit::{UpdateMode, WinitSettings};
+    if let Some(mut settings) = settings
+        && settings.unfocused_mode == WinitSettings::game().unfocused_mode
+    {
+        settings.unfocused_mode = UpdateMode::reactive_low_power(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[derive(Default)]
+struct WindowStats {
+    focused: Option<bool>,
+    elapsed: f64,
+    frames: u32,
+    late: u32,
+    longest: f64,
+}
+
+// 只记原生窗口的实际帧间隔，焦点变化后重新计数，避免用后台等待解释前台卡顿。
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn window_stats(
+    time: Res<Time<Real>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut stats: Local<WindowStats>,
+) {
+    let focused = Some(window.focused);
+    if stats.focused != focused {
+        *stats = WindowStats { focused, ..default() };
+        return;
+    }
+    let dt = time.delta_secs_f64();
+    stats.elapsed += dt;
+    stats.frames += 1;
+    stats.late += u32::from(dt > 0.05);
+    stats.longest = stats.longest.max(dt);
+    if stats.elapsed >= 15. {
+        info!("窗口帧时 {} {}×{} {:.1} FPS，超过 50ms {}/{}，最长 {:.1}ms",
+            if window.focused { "前台" } else { "后台" }, window.physical_width(), window.physical_height(),
+            f64::from(stats.frames) / stats.elapsed, stats.late, stats.frames, stats.longest * 1000.);
+        *stats = WindowStats { focused, ..default() };
     }
 }
 
@@ -565,6 +615,47 @@ mod tests {
             assert_eq!(level.dynamic_shadows(), i < 5);
             assert_eq!(level.contact_shadows(), i < 3);
             assert!(!level.ambient_occlusion(4));
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn desktop_background_ticks_leave_quality_and_foreground_intact() {
+        use bevy::winit::{UpdateMode, WinitSettings};
+        use std::time::Duration;
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<WinitSettings>()
+            .add_message::<WindowOccluded>()
+            .add_plugins(AdaptivePlugin);
+        let id = app.world_mut().spawn((PrimaryWindow, Window { focused: false, ..default() })).id();
+        app.world_mut().spawn((MainCamera, Camera::default()));
+        for _ in 0..40 {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_millis(100));
+            app.update();
+        }
+        let pacing = app.world().resource::<WinitSettings>();
+        assert_eq!(pacing.update_mode(false), UpdateMode::reactive_low_power(Duration::from_millis(100)));
+        assert_eq!(pacing.update_mode(true), UpdateMode::Continuous);
+        assert_eq!(app.world().resource::<EffectLevel>().0, 0);
+        app.world_mut().get_mut::<Window>(id).unwrap().focused = true;
+        for _ in 0..40 {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_millis(100));
+            app.update();
+        }
+        assert!(app.world().resource::<EffectLevel>().0 > 0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn custom_background_mode_is_preserved() {
+        use bevy::winit::WinitSettings;
+        for settings in [WinitSettings::continuous(), WinitSettings::desktop_app()] {
+            let expected = settings.unfocused_mode;
+            let mut app = App::new();
+            app.insert_resource(settings).add_systems(PreStartup, background_pacing);
+            app.update();
+            assert_eq!(app.world().resource::<WinitSettings>().unfocused_mode, expected);
         }
     }
 
