@@ -489,10 +489,14 @@ mod tests {
         assert!(app.world().get::<Mesh3d>(under).is_some());
         assert_eq!(count(&app), 0);
         assert_eq!(app.world().resource::<Streaming>().pending, 0);
-        app.update();
-        assert_eq!(count(&app), BACKGROUND_BATCH);
-        for _ in 0..3 { app.update(); }
-        assert_eq!(count(&app), far.len());
+        // 时间或字节预算可能先于块数上限耗尽，静止时每帧仍须推进。
+        let mut loaded = 0;
+        while loaded < far.len() {
+            app.update();
+            let now = count(&app);
+            assert!(now > loaded && now <= loaded + BACKGROUND_BATCH);
+            loaded = now;
+        }
         assert_eq!(app.world().resource::<Streaming>().pending, 0);
     }
 
@@ -513,14 +517,21 @@ mod tests {
         app.update();
         assert!((0..15).all(|i| !loaded(&app, i)));
         app.update();
-        assert!((0..15).all(|i| loaded(&app, i) == (i < BACKGROUND_BATCH)));
+        let first = (0..ids.len()).take_while(|&i| loaded(&app, i)).count();
+        assert!((1..=BACKGROUND_BATCH).contains(&first));
+        assert!((first..ids.len()).all(|i| !loaded(&app, i)));
         for id in [player, camera] {
             app.world_mut().get_mut::<Transform>(id).unwrap().translation.x = 180.;
         }
-        app.update();
-        assert!((0..15).all(|i| loaded(&app, i) == (i < BACKGROUND_BATCH || i >= 15 - BACKGROUND_BATCH)));
-        app.update();
-        assert!((0..15).all(|i| loaded(&app, i)));
+        // 移动后从另一端就近装配，不能越过中间未加载的块继续沿用旧顺序。
+        let mut end = ids.len();
+        while first < end {
+            app.update();
+            let before = end;
+            while end > first && loaded(&app, end - 1) { end -= 1; }
+            assert!((1..=BACKGROUND_BATCH).contains(&(before - end)));
+            assert!((0..ids.len()).all(|i| loaded(&app, i) == (i < first || i >= end)));
+        }
         assert_eq!(app.world().resource::<Streaming>().pending, 0);
     }
 
