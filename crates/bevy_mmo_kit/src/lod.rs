@@ -312,9 +312,20 @@ fn prepare(
     }
     let results = geometry::map_jobs(&jobs, |&(_, kind, original, chunk, actor_lod)| {
         let bounds = original.get_aabb()?;
+        let pages = || &resident.as_ref().expect("分区缺少驻留管理器").pages;
+        // 后到的平移实例可能只复用了已上传的原型，首批没有简化档或分档缓存已释放。
+        // 只临时恢复分档所需的源数据，近档沿用同一 GPU 网格。
+        let rebuilt;
+        let original = if let Some(chunk) = chunk
+            && let Err(bevy::mesh::MeshAccessError::ExtractedToRenderWorld) = original.try_indices_option()
+        {
+            rebuilt = chunk.rebuild_with(pages());
+            &rebuilt
+        } else {
+            original
+        };
         let baked = chunk.and_then(|chunk| {
-            let pages = &resident.as_ref().expect("分区缺少驻留管理器").pages;
-            chunk.baked_levels(original, pages, kind == Kind::CompactCrown)
+            chunk.baked_levels(original, pages(), kind == Kind::CompactCrown)
                 .unwrap_or_else(|e| panic!("静态网格 LOD1 错误 {e}"))
         });
         let baked = baked.or_else(|| actor_lod.map(|lod| {

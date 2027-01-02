@@ -603,10 +603,11 @@ mod tests {
                 for task in tasks { assert_eq!(block_on(task).unwrap(), vec![0;42]); }
                 assert_eq!(STARTED.load(Ordering::SeqCst), 19);
             }
-            ids.push(app.world_mut().spawn(LandscapeChunk::instance(&geometry,instance)).id());
+            ids.push(app.world_mut().spawn((crate::scene::Landscape, LandscapeChunk::instance(&geometry,instance),
+                MeshMaterial3d::<crate::surface::Surface>::default())).id());
         }
         reader.finish().unwrap();
-        let eye = app.world_mut().spawn((Camera3d::default(), Transform::from_xyz(0., 2., -500.))).id();
+        let eye = app.world_mut().spawn((MainCamera, Camera3d::default(), Transform::from_xyz(0., 2., -500.))).id();
         app.update();
         assert_eq!(READS.load(Ordering::Relaxed),0);
         app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = 10.;
@@ -623,6 +624,18 @@ mod tests {
         let mesh = |id| app.world().get::<Mesh3d>(id).unwrap().id();
         assert_eq!(mesh(ids[0]),mesh(ids[1]));
         assert_eq!(app.world().get::<Transform>(ids[1]).unwrap().translation.x,8.);
+
+        // 无简化档的原型没有 Detail 缓存。第二个实例重新入场时仍复用已上传的近档。
+        let original = mesh(ids[0]);
+        assert!(app.world().get::<Detail>(ids[0]).is_none());
+        app.world_mut().resource_mut::<Assets<Mesh>>().get_mut_untracked(original).unwrap().take_gpu_data().unwrap();
+        app.world_mut().entity_mut(ids[1]).remove::<Mesh3d>();
+        app.world_mut().get_mut::<Transform>(eye).unwrap().translation.x = 1.;
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(ids[1]).unwrap().id(), original);
+        assert!(app.world().get::<Detail>(ids[1]).is_none());
+        assert_eq!(READS.load(Ordering::Relaxed), 1);
+
         app.world_mut().get_mut::<Transform>(eye).unwrap().translation.z = -500.;
         app.update();
         assert!(app.world().get::<Mesh3d>(ids[0]).is_none());

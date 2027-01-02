@@ -542,7 +542,7 @@ mod tests {
     }
 
     // 四顶点的 MSP1 原页。中档按 [3, 2, 1] 重排顶点，远档复用中档。
-    fn stream(world: &mut World, x: f32, paint: &Handle<Surface>) -> Entity {
+    fn stream(world: &mut World, x: f32, paint: &Handle<Surface>, translated: bool) -> Entity {
         use crate::{scene::Landscape, scenery::pages::Reader};
         let mut page = vec![0u8; 56];
         page.extend(3u32.to_le_bytes());
@@ -554,7 +554,7 @@ mod tests {
         raw.extend((page.len() as u32).to_le_bytes());
         raw.extend(12u32.to_le_bytes());
         raw.extend([0u16, 1, 2, 3, 2, 1].map(u16::to_le_bytes).concat());
-        raw.extend([4u32, 0, 0, 0, 0, 20, 2].map(u32::to_le_bytes).concat());
+        raw.extend([4u32, 0, 0, 0, u32::from(translated), 20, 2].map(u32::to_le_bytes).concat());
         raw.extend([x, 0., 0., 1.].map(f32::to_le_bytes).concat());
         raw.extend([0u8; 56]);
         raw.extend([0u16, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1].map(u16::to_le_bytes).concat());
@@ -562,7 +562,7 @@ mod tests {
         raw.extend([1u32, 0, 0, 56, 56, 24].map(u32::to_le_bytes).concat());
         raw.extend(b"LOD1");
         let mut reader = Reader::new(&raw, 1).unwrap();
-        let (mesh, instance) = reader.read(4, 6, true, false).unwrap();
+        let (mesh, instance) = reader.read(4, 6, true, translated).unwrap();
         reader.finish().unwrap();
         let chunk = LandscapeChunk::instance(&mesh, instance.unwrap());
         let mut resident = world.resource_mut::<LastViews>();
@@ -570,6 +570,35 @@ mod tests {
         let mesh = chunk.rebuild_with(&resident.pages);
         let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
         world.spawn((Landscape, chunk, Repeated, Mesh3d(handle), MeshMaterial3d(paint.clone()), ViewVisibility::VISIBLE)).id()
+    }
+
+    #[test]
+    fn late_prototype_restores_baked_levels_after_extraction() {
+        use crate::scene::Landscape;
+        let mut app = app();
+        app.init_resource::<LastViews>().add_systems(PostUpdate, super::super::prepare.before(batch));
+        let world = app.world_mut();
+        let paint = world.resource_mut::<Assets<Surface>>().add(Surface::actor(default(), None, None, 0., false));
+        let first = stream(world, 0., &paint, true);
+        app.update();
+
+        // 原实例离场后只剩驻留管理器的原型句柄，后到的实例仍须得到相同的中远档。
+        let world = app.world_mut();
+        let levels = &world.get::<Detail>(first).unwrap().levels;
+        let expected = encoded(levels.pending.lock().unwrap()[0].as_ref().unwrap());
+        let original = levels.mesh[0].clone();
+        world.resource_mut::<Assets<Mesh>>().get_mut_untracked(&original).unwrap().take_gpu_data().unwrap();
+        let chunk = world.entity_mut(first).take::<LandscapeChunk>().unwrap();
+        world.despawn(first);
+        let late = world.spawn((Landscape, chunk, Mesh3d(original.clone()), MeshMaterial3d(paint))).id();
+        app.update();
+
+        let world = app.world();
+        let levels = &world.get::<Detail>(late).unwrap().levels;
+        assert_eq!(levels.mesh[0], original);
+        assert_eq!(levels.mesh[1], levels.mesh[2]);
+        assert_eq!(encoded(levels.pending.lock().unwrap()[0].as_ref().unwrap()), expected);
+        assert!(world.resource::<Assets<Mesh>>().get(&original).unwrap().try_indices_option().is_err());
     }
 
     #[test]
@@ -582,7 +611,7 @@ mod tests {
             Projection::Perspective(PerspectiveProjection { fov: 0.78, ..default() }))).id();
         world.spawn((SceneSun, DirectionalLight { shadow_maps_enabled: true, ..default() }));
         let paint = world.resource_mut::<Assets<Surface>>().add(Surface::actor(default(), None, None, 0., false));
-        let first = stream(world, 0., &paint);
+        let first = stream(world, 0., &paint, false);
         app.update();
 
         // 模拟真实 RENDER_WORLD 提取。网格数据已移出，只有驻留页可以恢复它。
@@ -598,7 +627,7 @@ mod tests {
             let mut meshes = world.resource_mut::<Assets<Mesh>>();
             encoded(&meshes.get_mut_untracked(*id).unwrap().take_gpu_data().unwrap())
         });
-        let second = stream(world, 3., &paint);
+        let second = stream(world, 3., &paint, false);
         app.update();
         assert!(original.iter().all(|(_, h)| h.upgrade().is_none()));
         for distance in [31., 100., 31.] {
